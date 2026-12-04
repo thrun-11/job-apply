@@ -568,7 +568,7 @@ Expected: FAIL — module not found.
 
 - [ ] **Step 3: Implement `skill/scripts/fill.js`**
 
-Per kind: text/email/tel/url/number/textarea use the prototype setter then `input`/`change`/`blur`; select picks the option whose text or value matches (`__decline__` handled by caller); radio/checkbox use `data-jobapply-group`/`data-jobapply-idx` and click the matching input; file is skipped here (uploaded via `file_upload`). Return `{id, ok:false, error}` on failure, never throw.
+Per kind: text/email/tel/url/number/textarea use the prototype setter then `input`/`change`/`blur`; select picks the option whose text or value matches (`__decline__` handled by caller); radio/checkbox use `data-jobapply-group`/`data-jobapply-idx`, matching the answer against the option's label text, value, or numeric index, and click the matching input; a radio/checkbox with no group attributes is a single control addressed by `data-jobapply-id`; file is skipped here (uploaded via `file_upload`). Return `{id, ok:false, error}` on failure, never throw.
 
 - [ ] **Step 4: Run test to verify it passes**
 
