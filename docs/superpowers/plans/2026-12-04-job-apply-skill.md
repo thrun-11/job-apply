@@ -130,7 +130,7 @@ Expected: FAIL — `Cannot find module '../scripts/db.mjs'`.
 
 - [ ] **Step 3: Implement `scripts/db.mjs`**
 
-Create `package.json` (`"type": "module"`, scripts: `"test": "node --test test/"`, dependencies `better-sqlite3`, `imapflow`, `mailparser`; dev `jsdom`). The repository is already initialized; do not run `git init` again. Run `npm install` so `better-sqlite3` and `jsdom` are available. Create `.gitignore` with `node_modules/`, `artifacts/`, `data/`, `.env`, `.superpowers/`. Implement `openDb` (mkdir `$JOBAPPLY_HOME`, open, `migrate`), `migrate` with the schema in the design, and the repository functions using prepared statements. `id` is `crypto.randomUUID()`; timestamps are ISO strings.
+Create `package.json` (`"type": "module"`, scripts: `"test": "node --test"`, dependencies `better-sqlite3`, `imapflow`, `mailparser`; dev `jsdom`). The repository is already initialized; do not run `git init` again. Run `npm install` so `better-sqlite3` and `jsdom` are available. Create `.gitignore` with `node_modules/`, `artifacts/`, `data/`, `.env`, `.superpowers/`. Implement `openDb` (mkdir `$JOBAPPLY_HOME`, open, `migrate`), `migrate` with the schema in the design, and the repository functions using prepared statements. `id` is `crypto.randomUUID()`; timestamps are ISO strings.
 
 - [ ] **Step 4: Run test to verify it passes**
 
