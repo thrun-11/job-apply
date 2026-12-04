@@ -179,6 +179,7 @@ test('round-trips a complete profile', () => {
   const p = emptyProfile();
   Object.assign(p.personal, { firstName: 'Arno', lastName: 'Dorian', email: 'jobs@arno.dev', phone: '+919000000000', city: 'Chennai', country: 'IN' });
   Object.assign(p.logistics, { salaryExpectation: '2500000 INR', noticePeriod: '30 days', earliestStart: '2026-01-15', willingToRelocate: true, yearsOfExperience: 3 });
+  p.workAuth.authorizedCountries = ['IN'];
   assert.deepEqual(validateProfile(p), []);
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ja-')), 'profile.json');
   saveProfile(p, file);
