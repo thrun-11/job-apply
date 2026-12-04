@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{name}} — Resume</title>
+<style>
+  @page { size: Letter; margin: 0.6in; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    color: #1a1a1a;
+    font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+    font-size: 10.5pt;
+    line-height: 1.38;
+  }
+  header { border-bottom: 2px solid #1a1a1a; padding-bottom: 8px; margin-bottom: 12px; }
+  h1 { margin: 0 0 4px; font-size: 21pt; letter-spacing: 0.2px; }
+  .contact { margin: 0; color: #444; font-size: 9.5pt; }
+  h2 {
+    margin: 14px 0 6px;
+    font-size: 10pt;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    border-bottom: 1px solid #bbb;
+    padding-bottom: 2px;
+  }
+  p { margin: 0 0 6px; }
+  .entry { margin-bottom: 10px; }
+  .entry:last-child { margin-bottom: 0; }
+  .entry-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+  .entry-title { font-weight: 700; }
+  .entry-sub { color: #333; font-style: italic; }
+  .entry-dates { color: #555; font-size: 9.5pt; white-space: nowrap; }
+  ul { margin: 4px 0 0; padding-left: 18px; }
+  li { margin-bottom: 2px; }
+  .skills { color: #222; }
+</style>
+</head>
+<body>
+<header>
+  <h1>{{name}}</h1>
+  <p class="contact">{{contact}}</p>
+</header>
+<main>
+{{summary}}
+{{experience}}
+{{education}}
+{{skills}}
+</main>
+</body>
+</html>
