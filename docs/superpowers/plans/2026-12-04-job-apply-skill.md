@@ -492,7 +492,8 @@ import { JSDOM } from 'jsdom';
 function run(html) {
   const dom = new JSDOM(html, { runScripts: 'outside-only' });
   const code = fs.readFileSync(new URL('../skill/scripts/extract.js', import.meta.url), 'utf8');
-  return dom.window.eval(code);
+  // jsdom's vm realm has different prototypes; normalize before strict deepEqual.
+  return JSON.parse(JSON.stringify(dom.window.eval(code)));
 }
 
 test('extracts labels, kinds, required and radio groups; skips honeypots', () => {
