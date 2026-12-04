@@ -474,7 +474,7 @@ git commit -m "feat: deterministic answer rules"
   <label for="email">Email *</label><input id="email" type="email" required>
   <label for="phone">Phone</label><input id="phone" type="tel">
   <label for="resume">Resume/CV *</label><input id="resume" type="file" required>
-  <fieldset><legend>Authorized to work in the US?</legend>
+  <fieldset><legend>Authorized to work in India?</legend>
     <label><input type="radio" name="auth" value="yes"> Yes</label>
     <label><input type="radio" name="auth" value="no"> No</label>
   </fieldset>
@@ -497,7 +497,7 @@ function run(html) {
 
 test('extracts labels, kinds, required and radio groups; skips honeypots', () => {
   const fields = run(fs.readFileSync(new URL('./fixtures/greenhouse.html', import.meta.url), 'utf8'));
-  assert.deepEqual(fields.map(f => f.label), ['First Name', 'Last Name', 'Email', 'Phone', 'Resume/CV', 'Authorized to work in the US?']);
+  assert.deepEqual(fields.map(f => f.label), ['First Name', 'Last Name', 'Email', 'Phone', 'Resume/CV', 'Authorized to work in India?']);
   assert.equal(fields[0].required, true);
   assert.equal(fields[4].kind, 'file');
   assert.deepEqual(fields[5].options, ['Yes', 'No']);
