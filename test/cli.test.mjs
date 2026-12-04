@@ -264,6 +264,18 @@ test('SUBMIT_UNCONFIRMED blocks preflight and requeue needs --force', () => {
 
   const forced = okJson(runCli(home, ['record', '--app', app.id, '--status', 'QUEUED', '--force']));
   assert.equal(forced.app.status, 'QUEUED');
+  assert.equal(forced.app.submitClicked, false);
+  assert.deepEqual(okJson(runCli(home, ['preflight', app.id])), { ok: true });
+
+  // An interrupted run leaves the row SENDING; the same force-clear applies.
+  okJson(runCli(home, ['record', '--app', app.id, '--status', 'SENDING', '--submit-clicked']));
+  const refusedSending = runCli(home, ['record', '--app', app.id, '--status', 'QUEUED']);
+  assert.equal(refusedSending.status, 1);
+  assert.match(refusedSending.stderr, /--force/);
+  const forcedSending = okJson(runCli(home, ['record', '--app', app.id, '--status', 'QUEUED', '--force']));
+  assert.equal(forcedSending.app.status, 'QUEUED');
+  assert.equal(forcedSending.app.submitClicked, false);
+  assert.deepEqual(okJson(runCli(home, ['preflight', app.id])), { ok: true });
 });
 
 test('queue add drops jobs Tsenta already lists as submitted', () => {

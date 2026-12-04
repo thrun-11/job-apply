@@ -352,11 +352,12 @@ node scripts/cli.mjs answers set --question "<field label>" --value "<user's ans
 node scripts/cli.mjs record --app <appId> --status QUEUED --parked-reason ""
 ```
 
-That clears the reason and makes it eligible again. Never requeue a
-`SENT_UNCONFIRMED` row to submit again; the user must confirm by email first,
-then record it as `SENT` with the confirmation text. The CLI refuses
-`SENT_UNCONFIRMED -> QUEUED` unless `--force` is passed; use `--force` only
-after the user has explicitly decided that no application was received.
+That clears the reason and makes it eligible again. Never requeue a row
+whose Submit was already clicked to submit again; the user must confirm by
+email first, then record it as `SENT` with the confirmation text. The CLI
+refuses `QUEUED` on any row carrying the submit marker unless `--force` is
+passed; `--force` clears the marker, so use it only after the user has
+explicitly decided that no application was received.
 
 ## References
 

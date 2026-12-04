@@ -67,6 +67,7 @@ Branch exactly:
 | `DAILY_CAP` | Stop the batch. Leave this and all later rows `QUEUED`. Tell the user the cap is reached. |
 | `COMPANY_CAP` | Skip every row for this company and leave them `QUEUED`; continue with the next company. If every remaining row is that company, end the batch. |
 | `MISSING_PROFILE` | Stop the batch. Run `setup` (see `SKILL.md`), then rerun. |
+| `SUBMIT_UNCONFIRMED` | Do not resubmit. Show the row; the user checks email and the employer/ATS dashboard. If it went through, `record --status SENT --confirmation "..."`. If it did not, `record --status QUEUED --force`; the force clears the submit marker. |
 
 `message` is operator-facing; quote it, never paraphrase it into a guessed
 cause.

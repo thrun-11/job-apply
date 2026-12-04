@@ -27,6 +27,8 @@ test('run loop verifies page identity and upload file names', () => {
   assert.match(runLoop, /UPLOAD_MISMATCH/);
   assert.match(runLoop, /verify the\s+file name shown is the basename/i);
   assert.match(runLoop, /--status SENDING --submit-clicked/);
+  assert.match(runLoop, /SUBMIT_UNCONFIRMED/);
+  assert.match(read('SKILL.md'), /`--force` clears the marker/);
 });
 
 test('queue and answers playbooks use Tsenta dedupe and the answer library', () => {

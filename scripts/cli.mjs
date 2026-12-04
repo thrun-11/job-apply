@@ -358,13 +358,12 @@ function recordCommand(args) {
   const existing = getApplication(db, flags.app);
   if (!existing) throw new Error(`application not found: ${flags.app}`);
 
-  if (
-    status === 'QUEUED'
-    && existing.status === 'SENT_UNCONFIRMED'
-    && flags.force !== true
-  ) {
+  // Any requeue of a row whose Submit was already clicked is a deliberate
+  // decision that nothing was received: it needs --force, and --force clears
+  // the marker so preflight does not block the row forever.
+  if (status === 'QUEUED' && existing.submitClicked && flags.force !== true) {
     throw new Error(
-      'refusing to requeue a SENT_UNCONFIRMED application without --force; confirm by email first',
+      'refusing to requeue an application whose Submit was already clicked without --force; confirm by email first',
     );
   }
 
@@ -373,6 +372,9 @@ function recordCommand(args) {
   if (flags.confirmation !== undefined) patch.confirmation = flags.confirmation;
   if (flags['parked-reason'] !== undefined) patch.parkedReason = flags['parked-reason'];
   if (flags['submit-clicked'] === true) patch.submitClicked = 1;
+  const clearedSubmitMarker =
+    status === 'QUEUED' && flags.force === true && existing.submitClicked === true;
+  if (clearedSubmitMarker) patch.submitClicked = 0;
 
   if (status === 'SENT' || status === 'COMPLETED') {
     patch.parkedReason = null;
@@ -391,6 +393,7 @@ function recordCommand(args) {
       parkedReason: app.parkedReason,
       sentAt: app.sentAt,
       submitClicked: app.submitClicked,
+      clearedSubmitMarker,
     },
   });
 
