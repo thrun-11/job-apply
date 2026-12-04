@@ -221,6 +221,93 @@ test('full-name labels do not shadow education or referrer fields', () => {
   assert.equal(byId.employer.needsUser, true);
 });
 
+test('unset sponsorship and relocation park instead of answering No', () => {
+  const p = profile();
+  p.workAuth.needsSponsorship = null;
+  p.logistics.willingToRelocate = null;
+  const out = answerFields([
+    { id:'sponsor', label:'Will you require sponsorship?', kind:'radio', required:true, options:['Yes','No'] },
+    { id:'relocate', label:'Are you willing to relocate?', kind:'radio', required:true, options:['Yes','No'] },
+    { id:'sponsorOptional', label:'Will you require sponsorship?', kind:'radio', required:false, options:['Yes','No'] },
+    { id:'relocateOptional', label:'Are you willing to relocate?', kind:'radio', required:false, options:['Yes','No'] },
+  ], { profile: p, job: ctx.job });
+  const byId = Object.fromEntries(out.map(a => [a.id, a]));
+  assert.equal(byId.sponsor.value, null);
+  assert.equal(byId.sponsor.needsUser, true);
+  assert.equal(byId.relocate.value, null);
+  assert.equal(byId.relocate.needsUser, true);
+  assert.equal(byId.sponsorOptional.value, null);
+  assert.equal(byId.sponsorOptional.needsUser, false);
+  assert.equal(byId.relocateOptional.value, null);
+  assert.equal(byId.relocateOptional.needsUser, false);
+});
+
+test('explicit sponsorship and relocation booleans still answer Yes or No', () => {
+  const no = profile();
+  no.workAuth.needsSponsorship = false;
+  no.logistics.willingToRelocate = false;
+  const fromNo = Object.fromEntries(answerFields([
+    { id:'sponsor', label:'Will you require sponsorship?', kind:'radio', required:true, options:['Yes','No'] },
+    { id:'relocate', label:'Are you willing to relocate?', kind:'radio', required:true, options:['Yes','No'] },
+  ], { profile: no, job: ctx.job }).map(a => [a.id, a]));
+  assert.equal(fromNo.sponsor.value, 'No');
+  assert.equal(fromNo.relocate.value, 'No');
+
+  const yes = profile();
+  yes.workAuth.needsSponsorship = true;
+  yes.logistics.willingToRelocate = true;
+  const fromYes = Object.fromEntries(answerFields([
+    { id:'sponsor', label:'Will you require sponsorship?', kind:'radio', required:true, options:['Yes','No'] },
+    { id:'relocate', label:'Are you willing to relocate?', kind:'radio', required:true, options:['Yes','No'] },
+  ], { profile: yes, job: ctx.job }).map(a => [a.id, a]));
+  assert.equal(fromYes.sponsor.value, 'Yes');
+  assert.equal(fromYes.relocate.value, 'Yes');
+});
+
+test('plural full-name labels do not leak the candidate name', () => {
+  const out = answerFields([
+    { id:'refs', label:'Full name of references', kind:'text', required:true },
+    { id:'referrers', label:'Full name of referrers', kind:'text', required:true },
+    { id:'contacts', label:'Full name of contacts', kind:'text', required:true },
+    { id:'managers', label:'Full name of managers', kind:'text', required:true },
+    { id:'employers', label:'Full name of employers', kind:'text', required:true },
+  ], ctx);
+  for (const answer of out) {
+    assert.equal(answer.value, null, answer.id);
+    assert.equal(answer.needsUser, true, answer.id);
+  }
+});
+
+test('current employer and title pick the current entry, not entry 0', () => {
+  const p = profile();
+  p.experience = [
+    { company: 'Old Co', title: 'Junior Engineer', start: '2018-01', end: '2020-06' },
+    { company: 'Current Co', title: 'Staff Engineer', start: '2023-02', end: 'Present' },
+    { company: 'Middle Co', title: 'Engineer', start: '2020-07', end: '2023-01' },
+  ];
+  const out = Object.fromEntries(answerFields([
+    { id:'company', label:'Current company', kind:'text', required:true },
+    { id:'title', label:'Current job title', kind:'text', required:true },
+  ], { profile: p, job: ctx.job }).map(a => [a.id, a]));
+  assert.equal(out.company.value, 'Current Co');
+  assert.equal(out.title.value, 'Staff Engineer');
+});
+
+test('without a current role, the latest end date wins', () => {
+  const p = profile();
+  p.experience = [
+    { company: 'Newest Co', title: 'Lead', start: '2021-01', end: '2022-12' },
+    { company: 'Older Co', title: 'Engineer', start: '2018-01', end: '2020-12' },
+    { company: 'Middle Co', title: 'Senior', start: '2020-01', end: '2021-12' },
+  ];
+  const out = Object.fromEntries(answerFields([
+    { id:'company', label:'Current company', kind:'text', required:true },
+    { id:'title', label:'Current job title', kind:'text', required:true },
+  ], { profile: p, job: ctx.job }).map(a => [a.id, a]));
+  assert.equal(out.company.value, 'Newest Co');
+  assert.equal(out.title.value, 'Lead');
+});
+
 test('work authorization uses the job location and never guesses from home country', () => {
   const fields = [
     { id:'withUs', label:'Are you legally authorized to work with us?', kind:'radio', required:true, options:['Yes','No'] },

@@ -42,6 +42,7 @@ function profileFixture() {
     country: 'IN',
   });
   profile.workAuth.authorizedCountries = ['US'];
+  profile.workAuth.needsSponsorship = false;
   profile.workAuth.citizenship = 'IN';
   Object.assign(profile.logistics, {
     salaryExpectation: '2000000 INR',
@@ -213,6 +214,137 @@ test('render refuses an unknown application', () => {
   ]);
   assert.equal(res.status, 1);
   assert.match(res.stderr, /application not found/);
+});
+
+test('record validates transitions, requires a confirmation for SENT, and clears the park', () => {
+  const home = tempHome();
+  runCli(home, ['setup', '--import', writeJson(home, 'incoming.json', profileFixture())]);
+  runCli(home, ['queue', 'add', '--file', writeJson(home, 'jobs.json', [job()])]);
+  const app = okJson(runCli(home, ['queue', 'list']))[0];
+
+  const missingConfirmation = runCli(home, ['record', '--app', app.id, '--status', 'SENT']);
+  assert.equal(missingConfirmation.status, 1);
+  assert.match(missingConfirmation.stderr, /confirmation/i);
+
+  const invalidStatus = runCli(home, ['record', '--app', app.id, '--status', 'SENTISH']);
+  assert.equal(invalidStatus.status, 1);
+  assert.match(invalidStatus.stderr, /invalid status/i);
+
+  okJson(runCli(home, ['record', '--app', app.id, '--status', 'PARKED', '--parked-reason', 'needs the user']));
+  const sent = okJson(runCli(home, ['record', '--app', app.id, '--status', 'SENT', '--confirmation', 'Thank you for applying']));
+  assert.equal(sent.app.status, 'SENT');
+  assert.equal(sent.app.parkedReason, null);
+  assert.ok(sent.app.sentAt);
+
+  // A second SENT record keeps the original send time.
+  const resent = okJson(runCli(home, ['record', '--app', app.id, '--status', 'SENT', '--confirmation', 'Again']));
+  assert.equal(resent.app.sentAt, sent.app.sentAt);
+});
+
+test('SUBMIT_UNCONFIRMED blocks preflight and requeue needs --force', () => {
+  const home = tempHome();
+  runCli(home, ['setup', '--import', writeJson(home, 'incoming.json', profileFixture())]);
+  runCli(home, ['queue', 'add', '--file', writeJson(home, 'jobs.json', [job()])]);
+  const app = okJson(runCli(home, ['queue', 'list']))[0];
+
+  const marked = okJson(runCli(home, [
+    'record', '--app', app.id, '--status', 'SENDING', '--submit-clicked',
+  ]));
+  assert.equal(marked.app.status, 'SENDING');
+  assert.equal(marked.app.submitClicked, true);
+
+  const blocked = okJson(runCli(home, ['preflight', app.id]));
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, 'SUBMIT_UNCONFIRMED');
+
+  okJson(runCli(home, ['record', '--app', app.id, '--status', 'SENT_UNCONFIRMED']));
+  const refused = runCli(home, ['record', '--app', app.id, '--status', 'QUEUED']);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /--force/);
+
+  const forced = okJson(runCli(home, ['record', '--app', app.id, '--status', 'QUEUED', '--force']));
+  assert.equal(forced.app.status, 'QUEUED');
+});
+
+test('queue add drops jobs Tsenta already lists as submitted', () => {
+  const home = tempHome();
+  const jobs = [
+    job({ tsentaJobId: 'j1', url: 'https://jobs.lever.co/acme/1', canonicalUrl: 'https://jobs.lever.co/acme/1', company: 'Acme', title: 'AI Engineer' }),
+    job({ tsentaJobId: 'j2', url: 'https://jobs.lever.co/beta/2', canonicalUrl: 'https://jobs.lever.co/beta/2', company: 'Beta Corp', title: 'Platform Engineer' }),
+    job({ tsentaJobId: 'j3', url: 'https://jobs.lever.co/gamma/3', canonicalUrl: 'https://jobs.lever.co/gamma/3', company: 'Gamma', title: 'Data Engineer' }),
+  ];
+  const tsenta = writeJson(home, 'tsenta.json', [
+    { company: 'Elsewhere', title: 'Different', url: 'https://jobs.lever.co/acme/1' },
+    { company: ' beta corp ', title: 'platform engineer', url: 'https://other.example/2' },
+  ]);
+
+  const out = okJson(runCli(home, ['queue', 'add', '--file', writeJson(home, 'jobs.json', jobs), '--tsenta-applications', tsenta]));
+  assert.deepEqual(out, { added: 1, skipped: 0, alreadyApplied: 2 });
+  const list = okJson(runCli(home, ['queue', 'list']));
+  assert.equal(list.length, 1);
+  assert.equal(list[0].company, 'Gamma');
+});
+
+test('queue add rejects an invalid entry before inserting anything', () => {
+  const home = tempHome();
+  const jobs = [
+    job({ tsentaJobId: 'j1', url: 'https://jobs.lever.co/acme/1', canonicalUrl: 'https://jobs.lever.co/acme/1' }),
+    { tsentaJobId: 'j2', url: 'https://jobs.lever.co/acme/2', company: 'Acme' },
+  ];
+  const res = runCli(home, ['queue', 'add', '--file', writeJson(home, 'jobs.json', jobs)]);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /jobs\[1\]\.title/);
+  assert.equal(okJson(runCli(home, ['queue', 'list'])).length, 0);
+});
+
+test('answers set and list persist the answer library and merge profile answers', () => {
+  const home = tempHome();
+  const profile = profileFixture();
+  profile.answers = { 'How did you hear about us': 'A friend' };
+  runCli(home, ['setup', '--import', writeJson(home, 'incoming.json', profile)]);
+  runCli(home, ['queue', 'add', '--file', writeJson(home, 'jobs.json', [job()])]);
+  const app = okJson(runCli(home, ['queue', 'list']))[0];
+
+  const set = okJson(runCli(home, [
+    'answers', 'set', '--question', 'Why do you want to work here?', '--value', 'I build LLM systems.',
+  ]));
+  assert.equal(set.questionNorm, 'why do you want to work here');
+  assert.equal(set.source, 'user');
+
+  const listed = okJson(runCli(home, ['answers', 'list']));
+  assert.ok(listed.some((entry) => entry.questionNorm === 'why do you want to work here' && entry.answer === 'I build LLM systems.'));
+
+  const fields = [
+    { id: 'why', label: 'Why do you want to work here?', kind: 'textarea', required: true },
+    { id: 'source', label: 'How did you hear about us', kind: 'text', required: true },
+  ];
+  const answers = okJson(runCli(home, ['answers', '--app', app.id, '--fields', writeJson(home, 'fields.json', fields)]));
+  const byId = Object.fromEntries(answers.map((answer) => [answer.id, answer]));
+  assert.equal(byId.why.value, 'I build LLM systems.');
+  assert.equal(byId.why.source, 'saved');
+  assert.equal(byId.source.value, 'A friend');
+  assert.equal(byId.source.source, 'saved');
+});
+
+test('park, save the answer, requeue and reuse it through the CLI', () => {
+  const home = tempHome();
+  runCli(home, ['setup', '--import', writeJson(home, 'incoming.json', profileFixture())]);
+  runCli(home, ['queue', 'add', '--file', writeJson(home, 'jobs.json', [job()])]);
+  const app = okJson(runCli(home, ['queue', 'list']))[0];
+
+  okJson(runCli(home, ['record', '--app', app.id, '--status', 'PARKED', '--parked-reason', 'no truthful answer for required field "Why us?"']));
+  okJson(runCli(home, ['answers', 'set', '--question', 'Why us?', '--value', 'Your evals work matches mine.']));
+  const requeued = okJson(runCli(home, ['record', '--app', app.id, '--status', 'QUEUED', '--parked-reason', '']));
+  assert.equal(requeued.app.status, 'QUEUED');
+  assert.equal(requeued.app.parkedReason, '');
+
+  const answers = okJson(runCli(home, [
+    'answers', '--app', app.id, '--fields', writeJson(home, 'fields.json', [
+      { id: 'why', label: 'Why us?', kind: 'textarea', required: true },
+    ]),
+  ]));
+  assert.equal(answers[0].value, 'Your evals work matches mine.');
+  assert.equal(answers[0].source, 'saved');
 });
 
 test('unknown commands and missing mail credentials fail on stderr with exit 1', () => {

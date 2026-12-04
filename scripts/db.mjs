@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS applications (
   attempts       INTEGER NOT NULL DEFAULT 0,
   confirmation   TEXT,
   parked_reason  TEXT,
+  sent_at        TEXT,
+  submit_clicked INTEGER NOT NULL DEFAULT 0,
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
 );
@@ -87,9 +89,19 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 `;
 
-/** Create tables and indexes. Safe to run on every open. */
+/** Add a column to an existing table when a migration has not run yet. */
+function ensureColumn(db, table, column, definition) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!columns.some((entry) => entry.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+/** Create tables and indexes, and add later columns to older databases. */
 export function migrate(db) {
   db.exec(SCHEMA);
+  ensureColumn(db, 'applications', 'sent_at', 'TEXT');
+  ensureColumn(db, 'applications', 'submit_clicked', 'INTEGER NOT NULL DEFAULT 0');
 }
 
 function now() {
@@ -109,6 +121,8 @@ const APPLICATION_FIELDS = {
   attempts: 'attempts',
   confirmation: 'confirmation',
   parkedReason: 'parked_reason',
+  sentAt: 'sent_at',
+  submitClicked: 'submit_clicked',
 };
 
 function toApplication(row) {
@@ -127,6 +141,8 @@ function toApplication(row) {
     attempts: row.attempts,
     confirmation: row.confirmation,
     parkedReason: row.parked_reason,
+    sentAt: row.sent_at ?? null,
+    submitClicked: Boolean(row.submit_clicked),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -139,9 +155,9 @@ export function addApplication(db, input = {}) {
   db.prepare(
     `INSERT INTO applications
        (id, tsenta_job_id, url, canonical_url, company, title, location, ats,
-        resume_variant, status, attempts, confirmation, parked_reason,
-        created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        resume_variant, status, attempts, confirmation, parked_reason, sent_at,
+        submit_clicked, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.tsentaJobId ?? null,
@@ -156,6 +172,8 @@ export function addApplication(db, input = {}) {
     input.attempts ?? 0,
     input.confirmation ?? null,
     input.parkedReason ?? null,
+    input.sentAt ?? null,
+    input.submitClicked ? 1 : 0,
     at,
     at,
   );
@@ -174,7 +192,8 @@ export function updateApplication(db, id, patch = {}) {
   for (const [key, column] of Object.entries(APPLICATION_FIELDS)) {
     if (Object.prototype.hasOwnProperty.call(patch, key)) {
       sets.push(`${column} = ?`);
-      values.push(patch[key] ?? null);
+      const value = patch[key];
+      values.push(column === 'submit_clicked' ? (value ? 1 : 0) : value ?? null);
     }
   }
   if (sets.length === 0) {
@@ -189,7 +208,7 @@ export function updateApplication(db, id, patch = {}) {
   return getApplication(db, id);
 }
 
-/** List applications, newest first, optionally filtered by status. */
+/** List applications, oldest first, optionally filtered by status. */
 export function listApplications(db, status) {
   const rows = status
     ? db.prepare('SELECT * FROM applications WHERE status = ? ORDER BY created_at ASC, rowid ASC').all(status)
@@ -213,6 +232,19 @@ export function saveAnswer(db, questionNorm, answer, source) {
 export function getAnswer(db, questionNorm) {
   const row = db.prepare('SELECT answer, source FROM answers WHERE question_norm = ?').get(questionNorm);
   return row ? { answer: row.answer, source: row.source } : undefined;
+}
+
+/** List every saved answer, ordered by normalized question. */
+export function listAnswers(db) {
+  return db
+    .prepare('SELECT question_norm, answer, source, updated_at FROM answers ORDER BY question_norm')
+    .all()
+    .map((row) => ({
+      questionNorm: row.question_norm,
+      answer: row.answer,
+      source: row.source,
+      updatedAt: row.updated_at,
+    }));
 }
 
 /** Append a run-log entry for an application. */

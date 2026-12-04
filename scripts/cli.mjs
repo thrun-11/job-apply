@@ -12,12 +12,14 @@ import {
   updateApplication,
   listApplications,
   getAnswer,
+  saveAnswer,
+  listAnswers,
   logRun,
   getSetting,
   setSetting,
 } from './db.mjs';
 import { loadProfile, saveProfile, validateProfile, defaultProfilePath } from './profile.mjs';
-import { enqueueApplication, listByStatus } from './queue.mjs';
+import { enqueueApplication, listByStatus, findAppliedMatch } from './queue.mjs';
 import { preflight } from './preflight.mjs';
 import { answerFields, normalizeQuestion } from './answers.mjs';
 import { resumeHtml, renderPdf } from './render.mjs';
@@ -33,10 +35,14 @@ function getDb() {
   return db;
 }
 
-/** Parse `--flag value` / `--flag=value` pairs and bare positionals. */
-function parseArgs(args) {
+/**
+ * Parse `--flag value` / `--flag=value` pairs and bare positionals.
+ * `booleanFlags` are stored as `true` without consuming the next argument.
+ */
+function parseArgs(args, booleanFlags = []) {
   const positionals = [];
   const flags = {};
+  const booleans = new Set(booleanFlags);
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -54,7 +60,10 @@ function parseArgs(args) {
 
     let value;
     if (equals !== -1) {
-      value = arg.slice(equals + 1);
+      const raw = arg.slice(equals + 1);
+      value = booleans.has(key) ? !/^(?:false|0|no)$/i.test(raw) : raw;
+    } else if (booleans.has(key)) {
+      value = true;
     } else {
       if (index + 1 >= args.length) throw new Error(`missing value for --${key}`);
       value = args[index + 1];
@@ -96,6 +105,32 @@ function readJson(file, label) {
   }
 }
 
+/** Validate one queued job before any insert. */
+function requireJobEntry(input, index) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error(`jobs[${index}] must be an object`);
+  }
+  for (const key of ['url', 'company', 'title']) {
+    if (typeof input[key] !== 'string' || input[key].trim() === '') {
+      throw new Error(`jobs[${index}].${key} is required`);
+    }
+  }
+  return input;
+}
+
+/** Validate one Tsenta submitted-application record. */
+function requireTsentaEntry(input, index) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error(`tsenta applications[${index}] must be an object`);
+  }
+  for (const key of ['company', 'title', 'url']) {
+    if (typeof input[key] !== 'string' || input[key].trim() === '') {
+      throw new Error(`tsenta applications[${index}].${key} is required`);
+    }
+  }
+  return input;
+}
+
 function setup(args) {
   const { positionals, flags } = parseArgs(args);
   ensureFlags(flags, ['import']);
@@ -120,21 +155,40 @@ function queue(args) {
   const sub = positionals.shift();
 
   if (sub === 'add') {
-    ensureFlags(flags, ['file']);
+    ensureFlags(flags, ['file', 'tsenta-applications']);
     noPositionals(positionals);
     requireFlags(flags, 'file');
 
     const jobs = readJson(flags.file, 'jobs file');
     if (!Array.isArray(jobs)) throw new Error('jobs file must contain a JSON array');
+    jobs.forEach(requireJobEntry);
 
-    let added = 0;
-    let skipped = 0;
-    for (const input of jobs) {
-      const result = enqueueApplication(getDb(), input);
-      if (result.created) added += 1;
-      else skipped += 1;
+    let alreadyAppliedTo = [];
+    if (flags['tsenta-applications'] !== undefined) {
+      const submitted = readJson(flags['tsenta-applications'], 'Tsenta applications file');
+      if (!Array.isArray(submitted)) {
+        throw new Error('Tsenta applications file must contain a JSON array');
+      }
+      alreadyAppliedTo = submitted.map(requireTsentaEntry);
     }
-    return { added, skipped };
+
+    const db = getDb();
+    const insertAll = db.transaction(() => {
+      let added = 0;
+      let skipped = 0;
+      let alreadyApplied = 0;
+      for (const input of jobs) {
+        if (findAppliedMatch(input, alreadyAppliedTo)) {
+          alreadyApplied += 1;
+          continue;
+        }
+        const result = enqueueApplication(db, input);
+        if (result.created) added += 1;
+        else skipped += 1;
+      }
+      return { added, skipped, alreadyApplied };
+    });
+    return insertAll();
   }
 
   if (sub === 'list') {
@@ -143,7 +197,9 @@ function queue(args) {
     return flags.status ? listByStatus(getDb(), flags.status) : listApplications(getDb());
   }
 
-  throw new Error('usage: node scripts/cli.mjs queue add --file <jobs.json> | queue list [--status S]');
+  throw new Error(
+    'usage: node scripts/cli.mjs queue add --file <jobs.json> [--tsenta-applications <file>] | queue list [--status S]',
+  );
 }
 
 function preflightCommand(args) {
@@ -166,6 +222,30 @@ function preflightCommand(args) {
 
 function answersCommand(args) {
   const { positionals, flags } = parseArgs(args);
+  const sub = positionals.shift();
+
+  if (sub === 'set') {
+    ensureFlags(flags, ['question', 'value']);
+    noPositionals(positionals);
+    requireFlags(flags, 'question', 'value');
+    const questionNorm = normalizeQuestion(flags.question);
+    if (!questionNorm) throw new Error('--question must contain a question');
+    saveAnswer(getDb(), questionNorm, flags.value, 'user');
+    return { ok: true, questionNorm, answer: flags.value, source: 'user' };
+  }
+
+  if (sub === 'list') {
+    ensureFlags(flags, []);
+    noPositionals(positionals);
+    return listAnswers(getDb());
+  }
+
+  if (sub !== undefined) {
+    throw new Error(
+      `unknown answers subcommand: ${sub}; usage: answers --app <appId> --fields <file> | answers set --question <label> --value <value> | answers list`,
+    );
+  }
+
   ensureFlags(flags, ['app', 'fields', 'job']);
   noPositionals(positionals);
   requireFlags(flags, 'app', 'fields');
@@ -182,10 +262,16 @@ function answersCommand(args) {
   }
   const profile = loadProfile(profilePath);
 
+  // Profile answers are defaults; a saved answer from the library wins.
   const savedAnswers = {};
+  for (const [question, answer] of Object.entries(profile.answers ?? {})) {
+    const norm = normalizeQuestion(question);
+    if (!norm || answer == null || String(answer).trim() === '') continue;
+    savedAnswers[norm] = String(answer);
+  }
   for (const field of fields) {
     const norm = normalizeQuestion(field?.label);
-    if (!norm || Object.prototype.hasOwnProperty.call(savedAnswers, norm)) continue;
+    if (!norm) continue;
     const saved = getAnswer(getDb(), norm);
     if (saved) savedAnswers[norm] = saved.answer;
   }
@@ -235,24 +321,76 @@ async function mailCommand(args) {
   return fetchVerification({ imap, since: flags.since, hints });
 }
 
-function recordCommand(args) {
-  const { positionals, flags } = parseArgs(args);
-  ensureFlags(flags, ['app', 'status', 'confirmation', 'parked-reason']);
-  noPositionals(positionals);
-  requireFlags(flags, 'app', 'status');
+const DOCUMENTED_STATUSES = Object.freeze([
+  'QUEUED',
+  'SENDING',
+  'SENT',
+  'SENT_UNCONFIRMED',
+  'COMPLETED',
+  'PARKED',
+  'FAILED',
+  'SKIPPED',
+]);
 
-  const patch = { status: flags.status };
+/** Statuses that record a send time the first time they are written. */
+const SENT_STATUSES = new Set(['SENT', 'SENT_UNCONFIRMED', 'COMPLETED']);
+
+function recordCommand(args) {
+  const { positionals, flags } = parseArgs(args, ['submit-clicked', 'force']);
+  ensureFlags(flags, ['app', 'status', 'confirmation', 'parked-reason', 'submit-clicked', 'force']);
+  noPositionals(positionals);
+  requireFlags(flags, 'app');
+  if (flags.status === undefined && flags['submit-clicked'] !== true) {
+    throw new Error('record requires --status or --submit-clicked');
+  }
+
+  const status = flags.status;
+  if (status !== undefined && !DOCUMENTED_STATUSES.includes(status)) {
+    throw new Error(
+      `invalid status: ${status}; expected one of ${DOCUMENTED_STATUSES.join(', ')}`,
+    );
+  }
+  if (status === 'SENT' && String(flags.confirmation ?? '').trim() === '') {
+    throw new Error('recording SENT requires a non-empty --confirmation');
+  }
+
+  const db = getDb();
+  const existing = getApplication(db, flags.app);
+  if (!existing) throw new Error(`application not found: ${flags.app}`);
+
+  if (
+    status === 'QUEUED'
+    && existing.status === 'SENT_UNCONFIRMED'
+    && flags.force !== true
+  ) {
+    throw new Error(
+      'refusing to requeue a SENT_UNCONFIRMED application without --force; confirm by email first',
+    );
+  }
+
+  const patch = {};
+  if (status !== undefined) patch.status = status;
   if (flags.confirmation !== undefined) patch.confirmation = flags.confirmation;
   if (flags['parked-reason'] !== undefined) patch.parkedReason = flags['parked-reason'];
+  if (flags['submit-clicked'] === true) patch.submitClicked = 1;
 
-  const app = updateApplication(getDb(), flags.app, patch);
-  logRun(getDb(), {
+  if (status === 'SENT' || status === 'COMPLETED') {
+    patch.parkedReason = null;
+  }
+  if (SENT_STATUSES.has(status) && !existing.sentAt) {
+    patch.sentAt = new Date().toISOString();
+  }
+
+  const app = updateApplication(db, flags.app, patch);
+  logRun(db, {
     appId: app.id,
     step: 'record',
     detail: {
       status: app.status,
       confirmation: app.confirmation,
       parkedReason: app.parkedReason,
+      sentAt: app.sentAt,
+      submitClicked: app.submitClicked,
     },
   });
 

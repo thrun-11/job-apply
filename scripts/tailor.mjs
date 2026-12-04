@@ -92,13 +92,43 @@ function missingKeys(before, after) {
   return missing;
 }
 
+/** Contact block, accepting either the renderer's `personal` or JSON Resume's `basics`. */
+function personalOf(resume) {
+  return resume?.personal ?? resume?.basics ?? {};
+}
+
+/** Trimmed string list, ignoring non-string entries. */
+function stringList(value) {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => String(item ?? '').trim()).filter(Boolean);
+}
+
+/** Stable key for a skill or certification multiset entry. */
+function certificationKey(entry) {
+  if (typeof entry === 'string') return entry.trim();
+  if (entry && typeof entry === 'object') {
+    const parts = [entry.name, entry.title, entry.issuer, entry.date, entry.year]
+      .map((value) => String(value ?? '').trim())
+      .filter(Boolean);
+    return parts.length > 0 ? parts.join('|') : JSON.stringify(entry);
+  }
+  return String(entry ?? '').trim();
+}
+
+/** Numeric tokens such as `40`, `1,200`, `3.5`, or `30%`. */
+function numericTokens(value) {
+  return String(value ?? '').match(/\d[\d,]*(?:\.\d+)?%?/g) ?? [];
+}
+
 /**
  * Reject a tailored resume whose credentials changed.
  *
- * Compares the multiset of `company|title|start|end` experience entries and
- * `school|degree` education entries against the original. Returns human-readable
- * errors in an order that reports fabricated (added) entries first; an empty
- * array means the tailoring kept every credential.
+ * Compares the multiset of `company|title|start|end` experience entries,
+ * `school|degree` education entries, skills and certifications against the
+ * original, checks that the personal name/email/phone are untouched, and that
+ * every number in a tailored bullet already appears in the original resume.
+ * Returns human-readable errors in an order that reports fabricated (added)
+ * entries first; an empty array means the tailoring kept every credential.
  */
 export function validateTailored(original = {}, tailored = {}) {
   const originalExperience = entries(original?.experience);
@@ -124,6 +154,54 @@ export function validateTailored(original = {}, tailored = {}) {
   }
   for (const key of missingKeys(educationBefore, educationAfter)) {
     errors.push(`tailored resume drops a school/degree from the original: "${key}"`);
+  }
+
+  const originalPersonal = personalOf(original);
+  const tailoredPersonal = personalOf(tailored);
+  for (const [key, label] of [
+    ['firstName', 'first name'],
+    ['lastName', 'last name'],
+    ['name', 'name'],
+    ['email', 'email'],
+    ['phone', 'phone'],
+  ]) {
+    const before = String(originalPersonal?.[key] ?? '').trim();
+    const after = String(tailoredPersonal?.[key] ?? '').trim();
+    if (before !== after) {
+      errors.push(`tailored resume changes personal ${label} from "${before}" to "${after}"`);
+    }
+  }
+
+  const skillsBefore = countBy(stringList(original?.skills), (skill) => skill);
+  const skillsAfter = countBy(stringList(tailored?.skills), (skill) => skill);
+  for (const key of extraKeys(skillsBefore, skillsAfter)) {
+    errors.push(`tailored resume adds a skill not in the original: "${key}"`);
+  }
+  for (const key of missingKeys(skillsBefore, skillsAfter)) {
+    errors.push(`tailored resume drops a skill from the original: "${key}"`);
+  }
+
+  const certifications = (value) => (Array.isArray(value) ? value.filter((item) => item != null) : []);
+  const certificationsBefore = countBy(certifications(original?.certifications), certificationKey);
+  const certificationsAfter = countBy(certifications(tailored?.certifications), certificationKey);
+  for (const key of extraKeys(certificationsBefore, certificationsAfter)) {
+    errors.push(`tailored resume adds a certification not in the original: "${key}"`);
+  }
+  for (const key of missingKeys(certificationsBefore, certificationsAfter)) {
+    errors.push(`tailored resume drops a certification from the original: "${key}"`);
+  }
+
+  const originalText = JSON.stringify(original ?? {});
+  const invented = new Set();
+  for (const entry of tailoredExperience) {
+    for (const bullet of Array.isArray(entry.bullets) ? entry.bullets : []) {
+      for (const token of numericTokens(bullet)) {
+        if (invented.has(token)) continue;
+        if (originalText.includes(token) || originalText.includes(token.replace(/,/g, ''))) continue;
+        invented.add(token);
+        errors.push(`tailored resume adds a metric not in the original: "${token}"`);
+      }
+    }
   }
 
   return errors;

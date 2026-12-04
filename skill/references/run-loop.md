@@ -71,6 +71,20 @@ Branch exactly:
 `message` is operator-facing; quote it, never paraphrase it into a guessed
 cause.
 
+### 1b. Mark the row in flight
+
+Before any browser work, reserve today's cap slot:
+
+```bash
+node scripts/cli.mjs record --app "$APP_ID" --status SENDING
+```
+
+`SENDING` counts against the daily and per-company caps until the row is
+recorded as sent or parked. Without this, a long batch could preflight every
+remaining row before any send was recorded. A dry run or fill-only consent
+pass sends nothing, so restore the row to `QUEUED` after that pass (see step
+10) rather than holding a cap slot.
+
 ### 2. Prepare the run directory and inputs
 
 ```bash
@@ -196,11 +210,12 @@ process.stdout.write(JSON.stringify({ ats, host, onAts }) + "\n");
 ```
 
 If `onAts` is `false`, the form is still embedded on the employer's page (the
-queue stored the input URL because the iframe could not be resolved). Park now:
+queue stored the input URL because the iframe could not be resolved). Park now,
+naming the host and URL:
 
 ```bash
 node scripts/cli.mjs record --app "$APP_ID" --status PARKED \
-  --parked-reason "embedded ATS form needs resolution; canonical URL unknown"
+  --parked-reason "embedded ATS form at <canonicalUrl> (host <host>) needs resolution; replace canonicalUrl with the ATS board URL"
 ```
 
 Otherwise get a tab and navigate:
@@ -293,10 +308,24 @@ Park command, with the reason text from the table:
 node scripts/cli.mjs record --app "$APP_ID" --status PARKED --parked-reason "<reason>"
 ```
 
-`unknown` is a park, not a reason to keep clicking. `closed` is a park even
-though it cannot be fixed; the user decides whether to remove it.
+`unknown` continues to step 6: a page with no challenge text may still be a
+form, and extraction settles it. If extraction finds no fields, step 6 parks it
+with the no-form reason. `closed` is a park even though it cannot be fixed; the
+user decides whether to remove it.
 
 ### 6. Extract fields
+
+Before extracting, verify page identity. Compare the queued row's company and
+title (and job id, when the URL carries one) with the visible page title,
+company heading, and current URL. They must agree. On a mismatch, park and name
+both the expected and found values:
+
+```bash
+node scripts/cli.mjs record --app "$APP_ID" --status PARKED \
+  --parked-reason "PAGE_MISMATCH: expected \"<company> — <title>\" (job id <id>), found \"<visible title/company>\" at <current URL>"
+```
+
+Do not extract or fill a page that failed this check.
 
 Read `skill/scripts/extract.js` and pass its entire contents as the script. Do
 not edit the script inline, do not append a wrapper, and do not call
@@ -516,17 +545,30 @@ Branch on the results:
   park with the field label.
 - `No option matching`: the answer does not match an option verbatim. Park
   rather than guessing the closest option.
+- `Answer ... does not match this control`: a standalone radio/checkbox was
+  addressed with a value it cannot represent. Do not guess; park with
+  `no option matches "<answer>" for field "<label>"`.
+- `No radio/checkbox group`: extraction and fill disagree about the page.
+  Re-run `extract.js` once, rebuild the answer map for the new ids, and fill
+  once more. If the group is still missing, park with
+  `form controls changed between extract and fill for "<label>"`.
+- `Could not read the answer`: the answer map is malformed. Rebuild
+  `answers-page-N.json` from the extraction and fill once more; if it persists,
+  park with `could not read the answer for field "<label>"`.
 
 Never type into a control that `extract.js` did not return. That is how
 honeypots stay empty.
 
 ### 9. Upload the resume
 
-Find the file input:
+Find the file input by its label, not by position:
 
 ```text
-mcp__claude-chrome__find: { "query": "resume or CV file upload input", "tabId": <TAB_ID> }
+mcp__claude-chrome__find: { "query": "Resume or CV file upload input", "tabId": <TAB_ID> }
 ```
+
+Use the ref whose visible label is `Resume`, `CV`, or `Resume/CV`. Do not use a
+cover-letter input for the resume.
 
 Upload the PDF from the render step (absolute path under `artifacts/`):
 
@@ -540,6 +582,17 @@ mcp__claude-chrome__file_upload:
 If there is no file input and the form requires a resume, park with
 `resume upload required but no file input found`. If the resume is optional,
 continue.
+
+After the upload, read the page text (or the rendered file chip) and verify the
+file name shown is the basename of the PDF returned by `render`, normally
+`resume.pdf`. On a mismatch, park and name both values:
+
+```bash
+node scripts/cli.mjs record --app "$APP_ID" --status PARKED \
+  --parked-reason "UPLOAD_MISMATCH: expected resume file name \"resume.pdf\", found \"<shown name>\" in the Resume/CV control"
+```
+
+Do not submit with an unverified upload.
 
 Only upload files under the repository's `artifacts/` directory. `file_upload`
 rejects paths outside the project and outside `CCB_UPLOAD_ROOTS`.
@@ -559,8 +612,12 @@ process.stdout.write((await renderTextPdf(title, body, out)) + "\n");
 ' "Cover Letter — <company>" "$RUN/cover.txt" "$RUN/cover.pdf"
 ```
 
-Upload `cover.pdf` the same way. If a cover letter is required and no truthful
-one can be written from the profile and resume, park.
+Upload `cover.pdf` the same way: target the input labelled `Cover Letter`, then
+verify the shown file name is the rendered PDF's basename (`cover.pdf`). On a
+mismatch, park with `UPLOAD_MISMATCH: expected cover letter file name
+"cover.pdf", found "<shown name>" in the Cover Letter control`. If a cover
+letter is required and no truthful one can be written from the profile and
+resume, park.
 
 ### 10. Multi-page forms
 
@@ -583,16 +640,20 @@ step 12. Otherwise repeat steps 5 through 9 for the new page, with page numbers
 in the artifact names (`fields-page-2.json`, `answers-page-2.json`, ...). Carry
 the same answers forward; labels that repeat are answered the same way.
 
-Stop when a Submit control is present. If you have clicked Next eight times and
-still have no Submit control, park:
+Stop when a Submit control is present. If you have clicked Next eight times
+(eight pages) and still have no Submit control, park:
 
 ```bash
 node scripts/cli.mjs record --app "$APP_ID" --status PARKED \
-  --parked-reason "form exceeded 8 pages without reaching submit; inspect manually"
+  --parked-reason "form exceeded 8 next-page clicks without reaching submit; inspect manually"
 ```
 
-In a dry run, stop here after the final page is filled and uploaded. Do not
-click Submit.
+In a dry run (or a fill-only consent pass), stop here after the final page is
+filled and uploaded. Do not click Submit. Restore the in-flight row:
+
+```bash
+node scripts/cli.mjs record --app "$APP_ID" --status QUEUED
+```
 
 ### 11. Verification code or link (only if the page asks)
 
@@ -639,8 +700,15 @@ Find the ATS-specific submit control using the exact text in the matching
 mcp__claude-chrome__find: { "query": "<submit selector text>", "tabId": <TAB_ID> }
 ```
 
-Write `$RUN/submit-clicked.json` with `{ "clickedAt": "<ISO timestamp>" }`
-before clicking. Then click once:
+Before clicking, persist the click marker so an interrupted run cannot
+resubmit:
+
+```bash
+node scripts/cli.mjs record --app "$APP_ID" --status SENDING --submit-clicked
+```
+
+Also write `$RUN/submit-clicked.json` with `{ "clickedAt": "<ISO timestamp>" }`
+for the audit trail. Then click once:
 
 ```text
 mcp__claude-chrome__computer: { "action": "left_click", "ref": "<ref>", "tabId": <TAB_ID> }
@@ -787,14 +855,15 @@ A dry run writes `$RUN/dry-run.json`:
 }
 ```
 
-The row stays `QUEUED`. Never record a dry run as `SENT`.
+The row stays `QUEUED` (restored from `SENDING` at the end of step 10). Never
+record a dry run as `SENT`.
 
 ## Statuses written by the run loop
 
 | Status | Meaning |
 |---|---|
 | `QUEUED` | Waiting, or a dry run finished. Eligible for the next run. |
-| `SENDING` | Optional: set after preflight and before browser work if the batch is long. |
+| `SENDING` | Set after preflight and before browser work; reserves today's cap slot until the row is sent or parked. |
 | `SENT` | Confirmation page, URL, or email matched. `confirmation` holds the text. |
 | `SENT_UNCONFIRMED` | Submit was clicked, no confirmation within 60s. Never resubmit. |
 | `PARKED` | Needs the user; `parkedReason` says exactly what. |

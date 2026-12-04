@@ -21,6 +21,8 @@ test('renders a resume PDF', async (t) => {
   const html = resumeHtml(resume);
   assert.match(html, /Arno Dorian/);
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ja-')), 'resume.pdf');
+  // A stale output file must not be mistaken for this render's PDF.
+  fs.writeFileSync(out, 'stale bytes');
   await renderPdf(html, out);
   assert.equal(fs.readFileSync(out).subarray(0, 5).toString(), '%PDF-');
 });

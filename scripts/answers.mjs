@@ -453,15 +453,60 @@ function graduationYear(entry) {
   return year ? year[0] : value;
 }
 
-function experienceOf(profile) {
-  return firstEntry([
+function experienceEntries(profile) {
+  const list = [];
+  for (const candidate of [
     profile.experience,
     profile.work,
     profile.resume?.doc?.work,
     profile.resume?.doc?.experience,
     profile.resume?.work,
     profile.resume?.experience,
-  ]);
+  ]) {
+    if (Array.isArray(candidate)) {
+      for (const entry of candidate) {
+        if (entry && typeof entry === 'object' && !Array.isArray(entry)) list.push(entry);
+      }
+    } else if (candidate && typeof candidate === 'object' && Object.keys(candidate).length > 0) {
+      list.push(candidate);
+    }
+  }
+  return list;
+}
+
+function isCurrentEnd(value) {
+  const text = clean(value);
+  return text == null || /^(?:present|current|now|ongoing)$/i.test(text);
+}
+
+/** The current role, or the most recently ended one when none is current. */
+function currentExperienceOf(profile) {
+  const entries = experienceEntries(profile);
+  const current = entries.find((entry) => isCurrentEnd(entry?.end));
+  if (current) return current;
+
+  const rank = (entry) => {
+    const text = (clean(entry?.end) ?? '').toLowerCase();
+    const timestamp = Date.parse(text);
+    return { text, timestamp: Number.isNaN(timestamp) ? null : timestamp };
+  };
+  const isLater = (a, b) => {
+    if (a.timestamp != null && b.timestamp != null) return a.timestamp > b.timestamp;
+    if (a.timestamp != null) return true;
+    if (b.timestamp != null) return false;
+    return a.text > b.text;
+  };
+
+  let latest = null;
+  let latestRank = null;
+  for (const entry of entries) {
+    const candidateRank = rank(entry);
+    if (!latestRank || isLater(candidateRank, latestRank)) {
+      latest = entry;
+      latestRank = candidateRank;
+    }
+  }
+  return latest;
 }
 
 function companyOf(entry) {
@@ -520,7 +565,7 @@ function applyRules(normalized, field, ctx) {
       || normalized === 'applicant name'
       || (
         /\bfull (?:legal )?name\b/.test(normalized)
-        && !/\b(?:mother|maiden|spouse|parent|guardian|employer|company|business|emergency|contact|reference|referee|manager|school|university|college|institution|degree|certification|referrer|organization|organisation)\b/.test(normalized)
+        && !/\b(?:mother|maiden|spouse|parent|guardian|employers?|compan(?:y|ies)|business(?:es)?|emergency|contacts?|references?|referees?|referrers?|managers?|schools?|universit(?:y|ies)|colleges?|institutions?|degrees?|certifications?|organi[sz]ations?)\b/.test(normalized)
       );
     if (fullName) {
       const full = [clean(personal.firstName), clean(personal.lastName)].filter(Boolean).join(' ');
@@ -656,8 +701,9 @@ function applyRules(normalized, field, ctx) {
     return rule(educationLevel(education));
   }
 
-  // Current employment.
-  const experience = experienceOf(profile);
+  // Current employment: the entry whose end is empty/Present/current, else the
+  // one with the latest end date. The array order is never trusted.
+  const experience = currentExperienceOf(profile);
   if (
     short(normalized, LIMIT.employer)
     && (

@@ -17,6 +17,7 @@ test('extract → answer → fill on a Greenhouse fixture', () => {
   Object.assign(p.personal, { firstName:'Arno', lastName:'Dorian', email:'jobs@arno.dev', phone:'+9190', city:'Chennai', country:'IN' });
   Object.assign(p.logistics, { salaryExpectation:'1', noticePeriod:'1', earliestStart:'2026-01-01', willingToRelocate:true, yearsOfExperience:3 });
   p.workAuth.authorizedCountries = ['IN'];
+  p.workAuth.needsSponsorship = false;
   const answers = answerFields(fields, { profile: p, job: { title:'AI Engineer', company:'Acme', location:'Chennai', description:'' } });
   const map = Object.fromEntries(answers.filter(a => a.value != null).map(a => [a.id, a.value]));
   dom.window.__jobapplyAnswers = map;

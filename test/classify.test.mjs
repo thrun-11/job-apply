@@ -25,3 +25,10 @@ test('classifies submission outcomes', () => {
   assert.equal(classifySubmission({ pageText:'', url:'https://x/form', emailSubject:null, visibleErrors:['Email is required'] }), 'errors');
   assert.equal(classifySubmission({ pageText:'', url:'https://x/form', emailSubject:'Application received', visibleErrors:[] }), 'confirmed');
 });
+
+test('confirmation URLs must be delimited path segments', () => {
+  assert.equal(classifySubmission({ pageText:'', url:'https://x/application/thank-you', emailSubject:null, visibleErrors:[] }), 'confirmed');
+  assert.equal(classifySubmission({ pageText:'', url:'https://x/success/', emailSubject:null, visibleErrors:[] }), 'confirmed');
+  assert.equal(classifySubmission({ pageText:'', url:'https://x/confirm-your-email', emailSubject:null, visibleErrors:[] }), 'unconfirmed');
+  assert.equal(classifySubmission({ pageText:'', url:'https://x/confirmation?token=1', emailSubject:null, visibleErrors:[] }), 'confirmed');
+});

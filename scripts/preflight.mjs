@@ -1,60 +1,54 @@
 // scripts/preflight.mjs — the gate that runs before any browser work.
 import { getApplication } from './db.mjs';
 import { validateProfile } from './profile.mjs';
-import { findDuplicate, bumpCompanyCount } from './queue.mjs';
+import {
+  findDuplicate,
+  bumpCompanyCount,
+  countCapUsageToday,
+  countsAgainstCap,
+  utcDay,
+} from './queue.mjs';
 import { SUPPORTED_ATS } from './ats.mjs';
 
-/** Statuses that count against the daily and per-company caps. */
-const ACTIVE_STATUSES = ['QUEUED', 'SENDING', 'SENT', 'SENT_UNCONFIRMED', 'COMPLETED'];
-const ACTIVE_SQL = `('${ACTIVE_STATUSES.join("','")}')`;
-const TERMINAL_STATUSES = new Set(['FAILED', 'SKIPPED']);
+/** Statuses where a submit click may already have happened. */
+const RESUBMITTABLE_STATUSES = new Set(['QUEUED', 'SENDING']);
 
 function normalize(value) {
   return String(value ?? '').trim().toLowerCase();
 }
 
-/** UTC calendar day (`YYYY-MM-DD`) of a Date or date string. */
-function utcDay(date) {
-  return new Date(date).toISOString().slice(0, 10);
-}
-
-/** Count active applications created on `today` (UTC). */
-function countToday(db, today) {
-  return db
-    .prepare(
-      `SELECT COUNT(*) AS n FROM applications
-        WHERE substr(created_at, 1, 10) = ?
-          AND status IN ${ACTIVE_SQL}`,
-    )
-    .get(today).n;
-}
-
 /**
- * 1 when the stored form of `app` is itself one of bumpCompanyCount's rows,
- * so the caller can subtract it. bumpCompanyCount counts today's rows whose
- * status is not FAILED/SKIPPED, and it already handles company normalization.
+ * 1 when the stored application is itself one of today's cap rows, so the
+ * caller can subtract it from the daily or company count.
  */
-function selfCompanyCount(db, app) {
-  if (!app?.id) return 0;
-  const stored = getApplication(db, app.id);
-  if (!stored) return 0;
-  if (stored.createdAt.slice(0, 10) !== utcDay(new Date())) return 0;
-  if (TERMINAL_STATUSES.has(stored.status)) return 0;
-  if (normalize(stored.company) !== normalize(app.company)) return 0;
-  return 1;
+function selfCount(stored, today) {
+  return stored && countsAgainstCap(stored, today) ? 1 : 0;
 }
 
 /**
  * Decide whether an application may proceed to browser work.
  *
- * Order: profile validation -> supported ATS -> duplicate -> daily cap ->
- * company cap. Returns `{ok: true}` or `{ok: false, code, message}` where code
- * is one of UNSUPPORTED_ATS | ALREADY_APPLIED | DAILY_CAP | COMPANY_CAP |
+ * Order: submit marker -> profile validation -> supported ATS -> duplicate ->
+ * daily cap -> company cap. Returns `{ok: true}` or
+ * `{ok: false, code, message}` where code is one of SUBMIT_UNCONFIRMED |
+ * UNSUPPORTED_ATS | ALREADY_APPLIED | DAILY_CAP | COMPANY_CAP |
  * MISSING_PROFILE.
  */
 export function preflight({ app, db, profile, caps = {}, now = new Date() } = {}) {
   const dailyCap = caps.daily ?? 10;
   const companyCap = caps.perCompany ?? 2;
+
+  // A stored marker wins over everything else: clicking Submit again could
+  // duplicate an application that may already have gone through.
+  const stored = app?.id ? getApplication(db, app.id) : undefined;
+  const current = stored ?? app;
+  if (current?.submitClicked && RESUBMITTABLE_STATUSES.has(current.status)) {
+    return {
+      ok: false,
+      code: 'SUBMIT_UNCONFIRMED',
+      message: `submit was already clicked for this application (status ${current.status}); do not resubmit; confirm by email first`,
+    };
+  }
 
   const errors = validateProfile(profile);
   if (errors.length > 0) {
@@ -89,13 +83,7 @@ export function preflight({ app, db, profile, caps = {}, now = new Date() } = {}
 
   const today = utcDay(now);
 
-  let dailyCount = countToday(db, today);
-  if (app?.id) {
-    const stored = getApplication(db, app.id);
-    if (stored && stored.createdAt.slice(0, 10) === today && ACTIVE_STATUSES.includes(stored.status)) {
-      dailyCount -= 1;
-    }
-  }
+  const dailyCount = Math.max(0, countCapUsageToday(db, { now }) - selfCount(stored, today));
   if (dailyCount >= dailyCap) {
     return {
       ok: false,
@@ -104,7 +92,11 @@ export function preflight({ app, db, profile, caps = {}, now = new Date() } = {}
     };
   }
 
-  const companyCount = Math.max(0, bumpCompanyCount(db, app?.company) - selfCompanyCount(db, app));
+  let companyCount = bumpCompanyCount(db, app?.company, { now });
+  if (stored && selfCount(stored, today) && normalize(stored.company) === normalize(app?.company)) {
+    companyCount -= 1;
+  }
+  companyCount = Math.max(0, companyCount);
   if (companyCount >= companyCap) {
     return {
       ok: false,

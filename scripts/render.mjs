@@ -9,6 +9,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATES = path.join(HERE, '..', 'templates');
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+/** Kill a print job that hangs instead of leaving the run loop blocked. */
+const CHROME_TIMEOUT_MS = 60_000;
 
 /** Path to the Chrome executable used for print jobs. */
 export function chromePath() {
@@ -130,18 +132,37 @@ export function resumeHtml(resume = {}, { templatePath } = {}) {
   return template.replace(/\{\{(\w+)\}\}/g, (_, key) => values[key] ?? '');
 }
 
-/** Run Chrome and resolve when it exits successfully. */
-function runChrome(args) {
+/** Run Chrome, resolve when it exits successfully, and time out a hung job. */
+function runChrome(args, { timeoutMs = CHROME_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(chromePath(), args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
+    let settled = false;
+
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve();
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // The process may already be gone.
+      }
+      finish(new Error(`Chrome timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
     child.stderr.on('data', (chunk) => {
       stderr += chunk;
     });
-    child.on('error', reject);
+    child.on('error', (error) => finish(error));
     child.on('close', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`Chrome exited with code ${code}: ${stderr.trim()}`));
+      if (code === 0) finish();
+      else finish(new Error(`Chrome exited with code ${code}: ${stderr.trim()}`));
     });
   });
 }
@@ -163,6 +184,8 @@ async function waitForFile(file) {
 export async function renderPdf(html, outPath) {
   const pdfPath = path.resolve(outPath);
   fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
+  // A stale PDF must never satisfy waitForFile when this print fails.
+  fs.rmSync(pdfPath, { force: true });
   const htmlPath = `${pdfPath}.html`;
   fs.writeFileSync(htmlPath, String(html ?? ''));
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ja-chrome-'));

@@ -30,7 +30,7 @@ export function emptyProfile() {
     },
     workAuth: {
       authorizedCountries: [],
-      needsSponsorship: false,
+      needsSponsorship: null,
       citizenship: '',
       visaStatus: '',
       clearance: '',
@@ -39,7 +39,7 @@ export function emptyProfile() {
       salaryExpectation: '',
       noticePeriod: '',
       earliestStart: '',
-      willingToRelocate: false,
+      willingToRelocate: null,
       yearsOfExperience: 0,
     },
     eeo: {
@@ -85,9 +85,16 @@ export function validateProfile(profile) {
     errors.push('workAuth.authorizedCountries is required');
   }
 
+  if (typeof workAuth.needsSponsorship !== 'boolean') {
+    errors.push('workAuth.needsSponsorship must be true or false');
+  }
+
   requireString(errors, 'logistics.salaryExpectation', logistics.salaryExpectation);
   requireString(errors, 'logistics.noticePeriod', logistics.noticePeriod);
   requireString(errors, 'logistics.earliestStart', logistics.earliestStart);
+  if (typeof logistics.willingToRelocate !== 'boolean') {
+    errors.push('logistics.willingToRelocate must be true or false');
+  }
   const years = logistics.yearsOfExperience;
   if (typeof years !== 'number' || !Number.isFinite(years) || years < 0) {
     errors.push('logistics.yearsOfExperience must be a number');

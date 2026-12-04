@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "description": "Claude Code skill that applies to jobs selected from Tsenta using the user's real Chrome.",
+  "engines": {
+    "node": ">=22.13 <23"
+  },
   "scripts": {
     "test": "node --test"
   },

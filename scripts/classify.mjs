@@ -144,8 +144,20 @@ const CONFIRMATION_SUBJECT_PATTERNS = [
   /your application (?:was|has been) (?:received|submitted)/i,
 ];
 
-/** Final URL markers that indicate a confirmation page. */
-const CONFIRMATION_URL_PATTERN = /\b(?:confirm|confirmation|thank|thankyou|success)\b/i;
+/**
+ * Final pathname segments that indicate a confirmation page. The segment must
+ * be delimited, so `/confirm-your-email` is a form step, not a confirmation.
+ */
+const CONFIRMATION_URL_PATTERN = /(?:^|\/)(?:confirm|confirmation|thank-you|thankyou|success)(?:\/|$)/;
+
+/** Lowercased pathname of `url`, or the raw text when it cannot be parsed. */
+function urlPath(url) {
+  try {
+    return new URL(url).pathname.toLowerCase();
+  } catch {
+    return String(url ?? '').toLowerCase();
+  }
+}
 
 /**
  * Classify whether a submit actually went through.
@@ -164,7 +176,7 @@ export function classifySubmission({ pageText = '', url = '', emailSubject = nul
 
   const body = String(pageText ?? '');
   if (matchesAny(body, CONFIRMATION_TEXT_PATTERNS)) return 'confirmed';
-  if (CONFIRMATION_URL_PATTERN.test(String(url ?? ''))) return 'confirmed';
+  if (CONFIRMATION_URL_PATTERN.test(urlPath(url))) return 'confirmed';
 
   const subject = String(emailSubject ?? '');
   if (subject && matchesAny(subject, CONFIRMATION_SUBJECT_PATTERNS)) return 'confirmed';

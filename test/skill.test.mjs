@@ -20,3 +20,20 @@ test('run loop follows ATS open/extract steps and validates every answer', () =>
   assert.match(runLoop, /validate every non-null answer/i);
   assert.doesNotMatch(skill, /job-apply run/);
 });
+
+test('run loop verifies page identity and upload file names', () => {
+  const runLoop = read('references/run-loop.md');
+  assert.match(runLoop, /PAGE_MISMATCH/);
+  assert.match(runLoop, /UPLOAD_MISMATCH/);
+  assert.match(runLoop, /verify the\s+file name shown is the basename/i);
+  assert.match(runLoop, /--status SENDING --submit-clicked/);
+});
+
+test('queue and answers playbooks use Tsenta dedupe and the answer library', () => {
+  const skill = read('SKILL.md');
+  assert.match(skill, /list-applications/);
+  assert.match(skill, /--tsenta-applications/);
+  assert.match(skill, /answers set --question/);
+  assert.match(skill, /needsSponsorship": null/);
+  assert.doesNotMatch(skill, /needsSponsorship": false/);
+});

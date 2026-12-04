@@ -44,9 +44,11 @@ cd "$JOBAPPLY_ROOT"
 Run setup once before queueing anything. The setup flow imports your Tsenta
 resume profile (identity, work history, education, skills, work authorization)
 through the Tsenta MCP, then records the facts a resume does not contain: salary
-expectation, notice period, earliest start date, willingness to relocate, EEO
-self-identification (default: decline), and the application email address. The
-CLI validates the resulting JSON and writes it to the profile store.
+expectation, notice period, earliest start date, sponsorship need, willingness
+to relocate, EEO self-identification (default: decline), and the application
+email address. Sponsorship and relocation are asked explicitly and stored as
+booleans; an unset value parks the question rather than answering No. The CLI
+validates the resulting JSON and writes it to the profile store.
 
 ```bash
 node scripts/cli.mjs setup --import profile.json
@@ -129,21 +131,24 @@ logs credentials.
 npm test
 ```
 
-The suite uses `node:test` and jsdom; it never launches Chrome or touches the
-network. `test/e2e.test.mjs` runs extract → answer → fill against the Greenhouse
-fixture.
+The suite uses `node:test` and jsdom and never touches the network.
+`test/render.test.mjs` launches the installed Chrome to print a PDF and skips
+that check when Chrome is absent. `test/e2e.test.mjs` runs
+extract → answer → fill against the Greenhouse fixture.
 
 ## Commands
 
 ```text
 node scripts/cli.mjs setup --import <profile.json>
-node scripts/cli.mjs queue add --file <jobs.json>
+node scripts/cli.mjs queue add --file <jobs.json> [--tsenta-applications <file>]
 node scripts/cli.mjs queue list [--status S]
 node scripts/cli.mjs preflight <appId>
 node scripts/cli.mjs answers --app <appId> --fields <fields.json> [--job <job.json>]
+node scripts/cli.mjs answers set --question <label> --value <value>
+node scripts/cli.mjs answers list
 node scripts/cli.mjs render --app <appId> --resume <resume.json> --out <path>
 node scripts/cli.mjs mail --since <iso> --hints <csv>
-node scripts/cli.mjs record --app <appId> --status <S> [--confirmation <text>] [--parked-reason <text>]
+node scripts/cli.mjs record --app <appId> --status <S> [--confirmation <text>] [--parked-reason <text>] [--submit-clicked] [--force]
 node scripts/cli.mjs status
 node scripts/cli.mjs parked
 node scripts/cli.mjs settings set <key> <value>

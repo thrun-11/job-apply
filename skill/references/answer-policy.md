@@ -75,7 +75,8 @@ Do not re-answer these by hand when the CLI supplied a value:
 - name, email, phone, address, city, region, country, postal code, LinkedIn,
   GitHub, website, pronouns;
 - work authorization and sponsorship when the question names a country the
-  profile covers;
+  profile covers, and only when `workAuth.needsSponsorship` is an explicit
+  boolean;
 - current employer and current title;
 - total years of experience;
 - salary expectation, notice period, earliest start, relocation;
@@ -97,7 +98,10 @@ park; do not invent a replacement.
 - **Earliest start.** Use `logistics.earliestStart`; ISO `YYYY-MM-DD` for date
   inputs, the same string for text inputs.
 - **Relocation.** Map `logistics.willingToRelocate` to the exact Yes/No option.
-  Never say yes to relocation when the profile says no.
+  Never say yes to relocation when the profile says no, and never say no when
+  the value is `null`: an unset relocation answer parks the field.
+- **Sponsorship.** Map `workAuth.needsSponsorship` to the exact Yes/No option.
+  `null` is not a No; an unset sponsorship answer parks the field.
 - **Referral source.** Use `profile.answers["how did you hear about us"]` only
   when it exactly matches an option. Otherwise park if required, omit if
   optional.

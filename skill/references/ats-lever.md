@@ -26,7 +26,7 @@ For a `lever-origin` URL on an employer domain (`canonicalUrl` returns
 3. Read `<company>` and `<posting_uuid>` from that URL.
 4. Rebuild `https://jobs.lever.co/<company>/<posting_uuid>/apply`.
 5. If neither the iframe nor the link exposes the board URL, park with
-   `embedded Lever form needs resolution; canonical URL unknown`.
+   `embedded Lever form at <employer URL> (host <host>) needs resolution; replace canonicalUrl with the board URL`.
 
 `lever-origin` alone does not identify the company or posting, so never guess
 them from the employer's domain.
@@ -123,7 +123,7 @@ single application page. Click it once with `computer` `left_click`.
 
 | Condition | Reason |
 |---|---|
-| `lever-origin` with no readable Lever URL | `embedded Lever form needs resolution; canonical URL unknown` |
+| `lever-origin` with no readable Lever URL | `embedded Lever form at <employer URL> (host <host>) needs resolution; replace canonicalUrl with the board URL` |
 | Posting page has no `Apply for this job` control | `Lever apply control not found at <url>; inspect the posting` |
 | Location autocomplete rejects the profile city | `Lever location field did not accept "<city>"; needs the operator` |
 

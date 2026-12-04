@@ -26,7 +26,7 @@ For an `ashby_jid` URL on an employer domain (`canonicalUrl` returns
 3. Read `<org>` and `<job_uuid>` from its path.
 4. Rebuild `https://jobs.ashbyhq.com/<org>/<job_uuid>/application`.
 5. If there is no readable iframe, park with
-   `embedded Ashby form needs resolution; canonical URL unknown`.
+   `embedded Ashby form at <employer URL> (host <host>) needs resolution; replace canonicalUrl with the board URL`.
 
 `ashby_jid` identifies the job but not the organization, so never build the URL
 from it alone.
@@ -124,9 +124,9 @@ application, sometimes after a `Review` step. Click it once with `computer`
 
 | Condition | Reason |
 |---|---|
-| `ashby_jid` with no readable iframe | `embedded Ashby form needs resolution; canonical URL unknown` |
+| `ashby_jid` with no readable iframe | `embedded Ashby form at <employer URL> (host <host>) needs resolution; replace canonicalUrl with the board URL` |
 | Empty field list after two waits | `Ashby form did not render at <url>; inspect the page` |
 | Role-combobox location control | `unsupported control for "<label>"; fill it by hand or add a mapping` |
-| Review step repeats past 8 pages | `form exceeded 8 pages without reaching submit; inspect manually` |
+| Review step repeats past 8 next-page clicks | `form exceeded 8 next-page clicks without reaching submit; inspect manually` |
 
 The general park conditions in `run-loop.md` still apply.

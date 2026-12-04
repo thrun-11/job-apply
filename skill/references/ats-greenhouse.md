@@ -25,7 +25,7 @@ For an embedded `gh_jid` URL (`canonicalUrl` returns `needsResolve: true`):
 3. Read `for` (the board token) and `token` (the job id) from its query string.
 4. Rebuild `https://job-boards.greenhouse.io/<for>/jobs/<token>`.
 5. If there is no such iframe, or `for`/`token` is missing, park with
-   `embedded Greenhouse form needs resolution; canonical URL unknown`.
+   `embedded Greenhouse form at <employer URL> (host <host>) needs resolution; replace canonicalUrl with the board URL`.
 
 Never fill the embedded iframe from the employer page. `javascript_tool` runs
 in the top-level page and cannot script a cross-origin iframe.
@@ -125,7 +125,7 @@ Greenhouse's primary control is usually a `<button type="submit">` with the text
 
 | Condition | Reason |
 |---|---|
-| `gh_jid` with no readable iframe | `embedded Greenhouse form needs resolution; canonical URL unknown` |
+| `gh_jid` with no readable iframe | `embedded Greenhouse form at <employer URL> (host <host>) needs resolution; replace canonicalUrl with the board URL` |
 | Location autocomplete rejects the profile city | `Greenhouse location field did not accept "<city>"; needs the operator` |
 | Required EEO page with no decline option | `EEO field "<label>" has no decline option; needs the operator` |
 | Captcha before submit | `captcha present before submit at <url>; solve it in Chrome, then rerun` |
