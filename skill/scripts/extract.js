@@ -155,7 +155,7 @@ function jaPrecedingLabelText(el, doc) {
   return '';
 }
 
-function jaContainerLabelText(el, doc) {
+function jaContainerLabelText(el, doc, groupMembers) {
   // A label-like child of an ancestor container, e.g.
   // <div class="field"><span class="label">Email</span><input></div>.
   const labelish = [
@@ -184,7 +184,16 @@ function jaContainerLabelText(el, doc) {
     const children = Array.from(node.children || []);
     const candidates = children.filter(child =>
       child.matches && child.matches(labelish) && !child.contains(el));
-    const controls = node.querySelectorAll ? node.querySelectorAll(controlSelector) : [];
+
+    // A group's container legitimately holds many controls; only controls that
+    // are not part of the group itself count against the container heuristic.
+    const allControls = node.querySelectorAll
+      ? Array.from(node.querySelectorAll(controlSelector))
+      : [];
+    const controls = (groupMembers && groupMembers.length)
+      ? allControls.filter(control => groupMembers.indexOf(control) === -1)
+      : allControls;
+
     if (candidates.length === 1 && controls.length <= 2) {
       const text = jaLabelText(candidates[0]) || jaElementText(candidates[0]);
       if (text) return text;
@@ -373,6 +382,13 @@ function jaOptionLabel(el, doc) {
 function jaResolveGroupLabel(members, doc, fallbackName) {
   const first = members[0];
 
+  // A group of one (typically a lone checkbox) is just a control: resolve it
+  // through the standard order so its own wrapping label / label[for] wins
+  // over a preceding heading.
+  if (members.length === 1) {
+    return jaResolveLabel(first, doc, fallbackName);
+  }
+
   for (let i = 0; i < members.length; i++) {
     const labelledBy = jaLabelledByText(members[i], doc);
     if (labelledBy) return labelledBy;
@@ -405,13 +421,9 @@ function jaResolveGroupLabel(members, doc, fallbackName) {
   const preceding = jaPrecedingLabelText(first, doc);
   if (preceding) return preceding;
 
-  // A group of one (typically a lone checkbox): its own label names the field.
-  if (members.length === 1) {
-    const wrapping = jaWrappingLabel(first);
-    if (wrapping) return wrapping;
-    const labelFor = jaLabelFor(first, doc);
-    if (labelFor) return labelFor;
-  }
+  // The question may live in a label-like span in the group's field container.
+  const container = jaContainerLabelText(first, doc, members);
+  if (container) return container;
 
   return jaHumanize(fallbackName);
 }

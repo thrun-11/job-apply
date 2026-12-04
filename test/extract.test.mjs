@@ -20,3 +20,21 @@ test('extracts labels, kinds, required and radio groups; skips honeypots', () =>
   assert.equal(fields[4].kind, 'file');
   assert.deepEqual(fields[5].options, ['Yes', 'No']);
 });
+
+test('a lone checkbox uses its own label, not a preceding heading', () => {
+  const fields = run('<h3>Preferences</h3><label><input type="checkbox" name="newsletter"> Subscribe</label>');
+  assert.deepEqual(fields.map(f => f.label), ['Subscribe']);
+  assert.equal(fields[0].kind, 'checkbox');
+});
+
+test('a multi-option group uses the container question span before the name', () => {
+  const fields = run([
+    '<div class="field">',
+    '<span class="field-label">Authorized to work in India?</span>',
+    '<label><input type="radio" name="auth2" value="yes"> Yes</label>',
+    '<label><input type="radio" name="auth2" value="no"> No</label>',
+    '</div>',
+  ].join(''));
+  assert.deepEqual(fields.map(f => f.label), ['Authorized to work in India?']);
+  assert.deepEqual(fields[0].options, ['Yes', 'No']);
+});
