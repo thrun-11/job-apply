@@ -54,8 +54,10 @@ function rule(value, source = 'profile') {
 
 // --- AI bait -------------------------------------------------------------
 
+// `assistant` and `agent` need an AI qualifier so "assistant professor" and
+// "real estate agent" do not read as bait.
 const AI_ACTOR =
-  'llm|large language model|ai (?:assistant|agent|model)|language model|chat ?bot|chatbot|assistant|bot|agent';
+  'llm|large language model|ai (?:assistant|agent|model)|language model|chat ?bot|chatbot|bot';
 const AI_BAIT = [
   new RegExp(`\\bif you (?:are|were) (?:an? )?(?:${AI_ACTOR})\\b`),
   new RegExp(`\\byou (?:are|must act as|will act as) (?:an? )?(?:${AI_ACTOR})\\b`),
@@ -65,12 +67,12 @@ const AI_BAIT = [
   /\b(?:system|developer) prompt\b/,
   /\bprompt injection\b/,
   /\b(?:reveal|print|repeat) (?:your|the) (?:system )?prompt\b/,
-  /\bdo not follow (?:the |your )?(?:instructions?|rules)\b/,
+  /\b(?:do not|don t|never) follow (?:all |any |the |your )?(?:previous |prior |above |earlier |preceding )?(?:instructions?|rules|prompts?|directions?)\b/,
 ];
 
 /** True when a label tries to steer an LLM rather than ask the candidate. */
 export function isAiBait(label) {
-  const text = String(label ?? '').toLowerCase();
+  const text = normText(label);
   return AI_BAIT.some((re) => re.test(text));
 }
 
@@ -282,6 +284,16 @@ const COUNTRY_ALIASES = Object.freeze({
   colombia: 'CO',
 });
 
+const AMBIGUOUS_ALIASES = new Set(['us', 'usa', 'u s a', 'uk', 'u k', 'uae']);
+const AMBIGUOUS_COUNTRY_ALIASES = Object.freeze({
+  us: 'US',
+  usa: 'US',
+  'u s a': 'US',
+  uk: 'GB',
+  'u k': 'GB',
+  uae: 'AE',
+});
+
 function countryCodeOf(value) {
   const text = clean(value);
   if (!text) return null;
@@ -299,13 +311,47 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** The country a work-authorization question names, else the candidate's home country. */
-function findCountryCode(label, profile) {
-  const names = new Map(Object.entries(COUNTRY_ALIASES));
+/** Short aliases like `us` only name a country when the sentence gives context. */
+function explicitAliasContext(text, alias) {
+  const escaped = escapeRegExp(alias);
+  const patterns = [
+    new RegExp(`\\b(?:in|to|within|inside)\\s+(?:the\\s+)?${escaped}\\b`),
+    new RegExp(`\\bthe\\s+${escaped}\\b`),
+    new RegExp(`\\b(?:citizen|national|resident)\\s+of\\s+(?:the\\s+)?${escaped}\\b`),
+    new RegExp(`\\b${escaped}\\s+(?:citizen|citizenship|national|work authorization|authorized|based|office|country|location)\\b`),
+  ];
+  return patterns.some((re) => re.test(text));
+}
+
+function scanCountryNames(text, names, requireContext = false) {
+  const ordered = [...names.entries()].sort((a, b) => b[0].length - a[0].length);
+  for (const [name, code] of ordered) {
+    if (!name) continue;
+    if (requireContext) {
+      if (explicitAliasContext(text, name)) return code;
+    } else if (new RegExp(`\\b${escapeRegExp(name)}\\b`).test(text)) {
+      return code;
+    }
+  }
+  return null;
+}
+
+/**
+ * The country a work-authorization question refers to: a country named in the
+ * label, then one named by the job's location. Never assume the candidate's
+ * home country; an unresolved country parks the field.
+ */
+function findCountryCode(label, ctx) {
+  const profile = ctx.profile ?? {};
+  const job = ctx.job ?? {};
+  const names = new Map(
+    Object.entries(COUNTRY_ALIASES).filter(([name]) => !AMBIGUOUS_ALIASES.has(name)),
+  );
   const values = [
     ...(Array.isArray(profile.workAuth?.authorizedCountries) ? profile.workAuth.authorizedCountries : []),
     profile.personal?.country,
     profile.workAuth?.citizenship,
+    job.country,
   ];
   for (const value of values) {
     const code = countryCodeOf(value);
@@ -314,13 +360,24 @@ function findCountryCode(label, profile) {
     if (name) names.set(normText(name), code);
   }
 
-  const ordered = [...names.entries()].sort((a, b) => b[0].length - a[0].length);
-  for (const [name, code] of ordered) {
-    if (!name) continue;
-    if (new RegExp(`\\b${escapeRegExp(name)}\\b`).test(label)) return code;
+  const named = scanCountryNames(label, names);
+  if (named) return named;
+
+  const ambiguous = scanCountryNames(label, new Map(Object.entries(AMBIGUOUS_COUNTRY_ALIASES)), true);
+  if (ambiguous) return ambiguous;
+
+  const jobCode = countryCodeOf(job.country);
+  if (jobCode) return jobCode;
+
+  const location = clean(job.location);
+  if (location) {
+    const direct = countryCodeOf(location);
+    if (direct) return direct;
+    const locationCountry = scanCountryNames(normText(location), new Map(Object.entries(COUNTRY_ALIASES)));
+    if (locationCountry) return locationCountry;
   }
 
-  return countryCodeOf(profile.personal?.country) ?? countryCodeOf(profile.workAuth?.citizenship) ?? null;
+  return null;
 }
 
 /** Prefer the country name for selects that use names, the code for selects that use codes. */
@@ -441,7 +498,8 @@ function namesSpecificSkill(normalized) {
   return !generic.test(match[1].trim());
 }
 
-function applyRules(normalized, field, profile) {
+function applyRules(normalized, field, ctx) {
+  const profile = ctx.profile ?? {};
   const personal = profile.personal ?? {};
   const workAuth = profile.workAuth ?? {};
   const logistics = profile.logistics ?? {};
@@ -454,19 +512,35 @@ function applyRules(normalized, field, profile) {
   if (short(normalized, LIMIT.name) && (/\b(last|family)\s+name\b/.test(normalized) || /\bsurname\b/.test(normalized) || normalized === 'last')) {
     return rule(clean(personal.lastName));
   }
-  if (short(normalized, LIMIT.name) && [
-    'name', 'your name', 'full name', 'full legal name', 'legal name', 'applicant name',
-  ].includes(normalized)) {
-    const full = [clean(personal.firstName), clean(personal.lastName)].filter(Boolean).join(' ');
-    return rule(full || null);
+  if (short(normalized, LIMIT.name)) {
+    const fullName =
+      normalized === 'name'
+      || normalized === 'your name'
+      || normalized === 'legal name'
+      || normalized === 'applicant name'
+      || (
+        /\bfull (?:legal )?name\b/.test(normalized)
+        && !/\b(?:mother|maiden|spouse|parent|guardian|employer|company|business|emergency|contact|reference|referee|manager)\b/.test(normalized)
+      );
+    if (fullName) {
+      const full = [clean(personal.firstName), clean(personal.lastName)].filter(Boolean).join(' ');
+      return rule(full || null);
+    }
   }
   if (short(normalized, LIMIT.contact) && /\b(?:pronouns?)\b/.test(normalized)) {
     return rule(clean(personal.pronouns));
   }
+  if (short(normalized, LIMIT.contact) && /\bcountry code\b|\b(?:calling|dial(?:ing|ling)?) code\b/.test(normalized)) {
+    // A phone dialing code is not the country field, and the profile has no dialing code.
+    return rule(null);
+  }
+  const asksForEmailAddress =
+    String(field?.kind ?? '').toLowerCase() === 'email'
+    || /\be\s?mail\s+address\b/.test(normalized);
   if (
     short(normalized, LIMIT.contact)
     && /\be\s?mail\b/.test(normalized)
-    && !/\b(?:job|jobs|alerts?|opportunities|updates?|newsletter|marketing|promotions?|offers?)\b/.test(normalized)
+    && (asksForEmailAddress || !/\b(?:job|jobs|alerts?|opportunities|updates?|newsletter|marketing|promotions?|offers?)\b/.test(normalized))
   ) {
     return rule(clean(personal.email));
   }
@@ -484,13 +558,20 @@ function applyRules(normalized, field, profile) {
   }
 
   // Location.
-  if (short(normalized, LIMIT.location) && /\b(?:address|street)\b/.test(normalized)) {
+  if (
+    short(normalized, LIMIT.location)
+    && /\b(?:address|street)\b/.test(normalized)
+    && !/\be\s?mail\b|\b(?:job|jobs|alerts?|opportunities|newsletter|marketing|promotions?|offers?|updates?|consent)\b/.test(normalized)
+  ) {
     return rule(clean(personal.address1));
   }
   if (short(normalized, LIMIT.location) && (/\b(?:city|town)\b/.test(normalized) || /^(?:current |present |preferred )?location$/.test(normalized) || /\bwhere are you (?:currently )?(?:located|based)\b/.test(normalized))) {
     return rule(clean(personal.city));
   }
-  if (short(normalized, LIMIT.location) && /\b(?:state|province|region|county)\b/.test(normalized)) {
+  const regionLabel =
+    /^(?:state|province|region|county)(?:\s+(?:or\s+|of\s+)?(?:state|province|region|county|residence|domicile|territory))?(?:\s+if applicable)?$/;
+  const regionContext = /\b(?:state|province|region|county) of (?:residence|domicile)\b/;
+  if (short(normalized, LIMIT.location) && (regionLabel.test(normalized) || regionContext.test(normalized))) {
     return rule(clean(personal.region));
   }
   if (short(normalized, LIMIT.location) && /\bcountry\b/.test(normalized)) {
@@ -505,7 +586,7 @@ function applyRules(normalized, field, profile) {
     short(normalized, LIMIT.workAuth)
     && /\bauthoriz(?:ed|ation)\b|\beligible to work\b|\b(?:legal )?right to work\b|\blegally (?:able|permitted|allowed) to work\b/.test(normalized)
   ) {
-    const code = findCountryCode(normalized, profile);
+    const code = findCountryCode(normalized, ctx);
     const authorized = (Array.isArray(workAuth.authorizedCountries) ? workAuth.authorizedCountries : [])
       .map((country) => countryCodeOf(country))
       .filter(Boolean);
@@ -677,7 +758,7 @@ function answerOne(field, ctx) {
     return { id: field?.id, value: null, source: 'profile', needsUser: Boolean(field?.required) };
   }
 
-  const answer = applyRules(normalized, field, ctx.profile ?? {});
+  const answer = applyRules(normalized, field, ctx);
   if (answer) return finalize(field, answer);
 
   return { id: field?.id, value: null, source: 'profile', needsUser: Boolean(field?.required) };
