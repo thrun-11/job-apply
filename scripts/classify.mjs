@@ -26,15 +26,19 @@ const BOTWALL_PATTERNS = [
 /** Challenge markers for captcha walls. */
 const CAPTCHA_PATTERN = /\brecaptcha\b|\bhcaptcha\b|\bturnstile\b|\bcaptcha\b|verify (?:that )?you are (?:a )?human/i;
 
-/** Text that means the posting can no longer be applied to. */
+/**
+ * Text that means the posting can no longer be applied to. The 404 and
+ * expired signals require surrounding context: a bare "404" (a street number,
+ * or "HTTP 404" in a software job description) and a bare "expired" (an
+ * expired cart or session on a login page) are not evidence that the posting
+ * is closed.
+ */
 const CLOSED_PATTERNS = [
-  /\b404\b/i,
-  /\bnot found\b/i,
+  /\b404\s*(?:error|not found)\b|\b(?:page|error)\s*404\b|\bpage not found\b/i,
   /no longer available/i,
   /no longer accepting/i,
   /position (?:has been )?filled/i,
-  /job (?:posting )?(?:has )?expired/i,
-  /\bexpired\b/i,
+  /(?:job|posting|listing|position|role|application)[^.]{0,60}\bexpired\b/i,
   /applications? (?:are |is )?closed/i,
   /this job has been closed/i,
   /job (?:is )?no longer (?:open|posted)/i,

@@ -12,6 +12,13 @@ test('recognizes closed postings, captchas and bot walls', () => {
   assert.equal(classifyPage({ text:'', url:'https://x/apply', hasFormFields:true }), 'form');
 });
 
+test('closed detection requires posting context', () => {
+  assert.equal(classifyPage({ text:'Located at 404 Main Street. Apply for this role today.', url:'https://acme.com/jobs/1', hasFormFields:true }), 'form');
+  assert.equal(classifyPage({ text:'Your cart has expired. Sign in to continue.', url:'https://acme.com/jobs/1' }), 'auth');
+  assert.equal(classifyPage({ text:'This job posting has expired', url:'https://acme.com/jobs/1' }), 'closed');
+  assert.equal(classifyPage({ text:'HTTP 404 handling experience required', url:'https://acme.com/jobs/1', hasFormFields:true }), 'form');
+});
+
 test('classifies submission outcomes', () => {
   assert.equal(classifySubmission({ pageText:'Thank you for applying!', url:'https://x/done', emailSubject:null, visibleErrors:[] }), 'confirmed');
   assert.equal(classifySubmission({ pageText:'', url:'https://x/form', emailSubject:null, visibleErrors:[] }), 'unconfirmed');
