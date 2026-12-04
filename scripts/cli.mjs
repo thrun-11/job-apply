@@ -1,0 +1,361 @@
+#!/usr/bin/env node
+// scripts/cli.mjs — one entry point for the job-apply skill.
+//
+// Parses argv, opens the queue database once, calls the existing module
+// functions, and prints one JSON document to stdout. This CLI never submits an
+// application; it only manages state, rendering, mail and answers. Errors go to
+// stderr with exit code 1.
+import fs from 'node:fs';
+import {
+  openDb,
+  getApplication,
+  updateApplication,
+  listApplications,
+  getAnswer,
+  logRun,
+  getSetting,
+  setSetting,
+} from './db.mjs';
+import { loadProfile, saveProfile, validateProfile, defaultProfilePath } from './profile.mjs';
+import { enqueueApplication, listByStatus } from './queue.mjs';
+import { preflight } from './preflight.mjs';
+import { answerFields, normalizeQuestion } from './answers.mjs';
+import { resumeHtml, renderPdf } from './render.mjs';
+import { fetchVerification, createImapClient } from './mail.mjs';
+
+const DEFAULT_CAPS = Object.freeze({ daily: 10, perCompany: 2 });
+
+let db;
+
+/** Open the queue database on first use, once per invocation. */
+function getDb() {
+  if (!db) db = openDb();
+  return db;
+}
+
+/** Parse `--flag value` / `--flag=value` pairs and bare positionals. */
+function parseArgs(args) {
+  const positionals = [];
+  const flags = {};
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!arg.startsWith('--')) {
+      positionals.push(arg);
+      continue;
+    }
+
+    const equals = arg.indexOf('=');
+    const key = arg.slice(2, equals === -1 ? undefined : equals);
+    if (!key) throw new Error(`invalid option: ${arg}`);
+    if (Object.prototype.hasOwnProperty.call(flags, key)) {
+      throw new Error(`duplicate option: --${key}`);
+    }
+
+    let value;
+    if (equals !== -1) {
+      value = arg.slice(equals + 1);
+    } else {
+      if (index + 1 >= args.length) throw new Error(`missing value for --${key}`);
+      value = args[index + 1];
+      index += 1;
+    }
+    flags[key] = value;
+  }
+
+  return { positionals, flags };
+}
+
+/** Reject options the command does not understand. */
+function ensureFlags(flags, allowed) {
+  for (const key of Object.keys(flags)) {
+    if (!allowed.includes(key)) throw new Error(`unknown option: --${key}`);
+  }
+}
+
+/** Throw when a mandatory option is absent or empty. */
+function requireFlags(flags, ...names) {
+  for (const name of names) {
+    if (flags[name] === undefined || flags[name] === '') {
+      throw new Error(`missing required option: --${name}`);
+    }
+  }
+}
+
+/** Reject unexpected positional arguments. */
+function noPositionals(positionals) {
+  if (positionals.length > 0) throw new Error(`unexpected argument: ${positionals[0]}`);
+}
+
+/** Read and parse a JSON file, naming it in any failure. */
+function readJson(file, label) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    throw new Error(`cannot read ${label} ${file}: ${error.message}`);
+  }
+}
+
+function setup(args) {
+  const { positionals, flags } = parseArgs(args);
+  ensureFlags(flags, ['import']);
+  noPositionals(positionals);
+  requireFlags(flags, 'import');
+
+  const profile = readJson(flags.import, 'profile');
+  const errors = validateProfile(profile);
+  if (errors.length > 0) {
+    const error = new Error(`invalid profile:\n${errors.join('\n')}`);
+    error.errors = errors;
+    throw error;
+  }
+
+  const profilePath = defaultProfilePath();
+  saveProfile(profile, profilePath);
+  return { ok: true, path: profilePath };
+}
+
+function queue(args) {
+  const { positionals, flags } = parseArgs(args);
+  const sub = positionals.shift();
+
+  if (sub === 'add') {
+    ensureFlags(flags, ['file']);
+    noPositionals(positionals);
+    requireFlags(flags, 'file');
+
+    const jobs = readJson(flags.file, 'jobs file');
+    if (!Array.isArray(jobs)) throw new Error('jobs file must contain a JSON array');
+
+    let added = 0;
+    let skipped = 0;
+    for (const input of jobs) {
+      const result = enqueueApplication(getDb(), input);
+      if (result.created) added += 1;
+      else skipped += 1;
+    }
+    return { added, skipped };
+  }
+
+  if (sub === 'list') {
+    ensureFlags(flags, ['status']);
+    noPositionals(positionals);
+    return flags.status ? listByStatus(getDb(), flags.status) : listApplications(getDb());
+  }
+
+  throw new Error('usage: node scripts/cli.mjs queue add --file <jobs.json> | queue list [--status S]');
+}
+
+function preflightCommand(args) {
+  const { positionals, flags } = parseArgs(args);
+  ensureFlags(flags, []);
+  const appId = positionals[0];
+  if (!appId) throw new Error('usage: node scripts/cli.mjs preflight <appId>');
+  if (positionals.length > 1) throw new Error(`unexpected argument: ${positionals[1]}`);
+
+  const app = getApplication(getDb(), appId);
+  if (!app) throw new Error(`application not found: ${appId}`);
+
+  // A missing profile file is a preflight failure, not a CLI error: preflight
+  // reports it as MISSING_PROFILE so the skill can branch on `ok`.
+  const profilePath = defaultProfilePath();
+  const profile = fs.existsSync(profilePath) ? loadProfile(profilePath) : {};
+
+  return preflight({ app, db: getDb(), profile, caps: DEFAULT_CAPS });
+}
+
+function answersCommand(args) {
+  const { positionals, flags } = parseArgs(args);
+  ensureFlags(flags, ['app', 'fields', 'job']);
+  noPositionals(positionals);
+  requireFlags(flags, 'app', 'fields');
+
+  const app = getApplication(getDb(), flags.app);
+  if (!app) throw new Error(`application not found: ${flags.app}`);
+
+  const fields = readJson(flags.fields, 'fields file');
+  if (!Array.isArray(fields)) throw new Error('fields file must contain a JSON array');
+
+  const profilePath = defaultProfilePath();
+  if (!fs.existsSync(profilePath)) {
+    throw new Error(`profile not found: ${profilePath}; run setup --import first`);
+  }
+  const profile = loadProfile(profilePath);
+
+  const savedAnswers = {};
+  for (const field of fields) {
+    const norm = normalizeQuestion(field?.label);
+    if (!norm || Object.prototype.hasOwnProperty.call(savedAnswers, norm)) continue;
+    const saved = getAnswer(getDb(), norm);
+    if (saved) savedAnswers[norm] = saved.answer;
+  }
+
+  const job = { title: app.title, company: app.company, location: app.location };
+  if (flags.job) {
+    const supplied = readJson(flags.job, 'job file');
+    if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied)) {
+      throw new Error('job file must contain a JSON object');
+    }
+    // Command-line details override the queued row; missing keys fall back.
+    for (const [key, value] of Object.entries(supplied)) {
+      if (value != null) job[key] = value;
+    }
+  }
+
+  return answerFields(fields, { profile, job, savedAnswers });
+}
+
+async function renderCommand(args) {
+  const { positionals, flags } = parseArgs(args);
+  ensureFlags(flags, ['app', 'resume', 'out']);
+  noPositionals(positionals);
+  requireFlags(flags, 'app', 'resume', 'out');
+
+  const app = getApplication(getDb(), flags.app);
+  if (!app) throw new Error(`application not found: ${flags.app}`);
+
+  const resume = readJson(flags.resume, 'resume file');
+  const pdfPath = await renderPdf(resumeHtml(resume), flags.out);
+  return { app: app.id, path: pdfPath };
+}
+
+async function mailCommand(args) {
+  const { positionals, flags } = parseArgs(args);
+  ensureFlags(flags, ['since', 'hints']);
+  noPositionals(positionals);
+  requireFlags(flags, 'since');
+
+  const hints = (flags.hints ?? '')
+    .split(',')
+    .map((hint) => hint.trim())
+    .filter(Boolean);
+
+  const imap = createImapClient();
+  // fetchVerification owns closing the IMAP client.
+  return fetchVerification({ imap, since: flags.since, hints });
+}
+
+function recordCommand(args) {
+  const { positionals, flags } = parseArgs(args);
+  ensureFlags(flags, ['app', 'status', 'confirmation', 'parked-reason']);
+  noPositionals(positionals);
+  requireFlags(flags, 'app', 'status');
+
+  const patch = { status: flags.status };
+  if (flags.confirmation !== undefined) patch.confirmation = flags.confirmation;
+  if (flags['parked-reason'] !== undefined) patch.parkedReason = flags['parked-reason'];
+
+  const app = updateApplication(getDb(), flags.app, patch);
+  logRun(getDb(), {
+    appId: app.id,
+    step: 'record',
+    detail: {
+      status: app.status,
+      confirmation: app.confirmation,
+      parkedReason: app.parkedReason,
+    },
+  });
+
+  return { ok: true, app };
+}
+
+function statusCommand(args) {
+  const { positionals, flags } = parseArgs(args);
+  ensureFlags(flags, []);
+  noPositionals(positionals);
+
+  const counts = {};
+  for (const app of listApplications(getDb())) {
+    counts[app.status] = (counts[app.status] ?? 0) + 1;
+  }
+  return counts;
+}
+
+function parkedCommand(args) {
+  const { positionals, flags } = parseArgs(args);
+  ensureFlags(flags, []);
+  noPositionals(positionals);
+
+  return listApplications(getDb()).filter(
+    (app) => typeof app.parkedReason === 'string' && app.parkedReason.trim() !== '',
+  );
+}
+
+function settingsCommand(args) {
+  const { positionals, flags } = parseArgs(args);
+  ensureFlags(flags, []);
+  const [sub, key, value, ...extra] = positionals;
+
+  if (sub === 'set') {
+    if (key === undefined || value === undefined) {
+      throw new Error('usage: node scripts/cli.mjs settings set <key> <value>');
+    }
+    if (extra.length > 0) throw new Error(`unexpected argument: ${extra[0]}`);
+    setSetting(getDb(), key, value);
+    return { key, value: getSetting(getDb(), key) };
+  }
+
+  if (sub === 'get') {
+    if (key === undefined) throw new Error('usage: node scripts/cli.mjs settings get <key>');
+    if (extra.length > 0) throw new Error(`unexpected argument: ${extra[0]}`);
+    return { key, value: getSetting(getDb(), key, null) };
+  }
+
+  throw new Error('usage: node scripts/cli.mjs settings set <key> <value> | settings get <key>');
+}
+
+/** Route one command; returns the JSON value to print. */
+async function dispatch(argv) {
+  const [command, ...args] = argv;
+
+  switch (command) {
+    case 'setup':
+      return setup(args);
+    case 'queue':
+      return queue(args);
+    case 'preflight':
+      return preflightCommand(args);
+    case 'answers':
+      return answersCommand(args);
+    case 'render':
+      return renderCommand(args);
+    case 'mail':
+      return mailCommand(args);
+    case 'record':
+      return recordCommand(args);
+    case 'status':
+      return statusCommand(args);
+    case 'parked':
+      return parkedCommand(args);
+    case 'settings':
+      return settingsCommand(args);
+    default:
+      throw new Error(
+        `unknown command: ${command ?? '(missing)'}; usage: node scripts/cli.mjs <setup|queue|preflight|answers|render|mail|record|status|parked|settings> [args]`,
+      );
+  }
+}
+
+async function main() {
+  try {
+    const result = await dispatch(process.argv.slice(2));
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  } catch (error) {
+    if (Array.isArray(error?.errors)) {
+      process.stderr.write(`${JSON.stringify({ errors: error.errors })}\n`);
+    } else {
+      process.stderr.write(`${error?.message ?? String(error)}\n`);
+    }
+    process.exitCode = 1;
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // A close failure must not change the command's result.
+      }
+    }
+  }
+}
+
+main();
