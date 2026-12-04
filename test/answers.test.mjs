@@ -194,6 +194,33 @@ test('full-name labels are broadened without catching maiden or employer names',
   assert.equal(out[3].needsUser, true);
 });
 
+test('full-name labels do not shadow education or referrer fields', () => {
+  const p = profile();
+  p.education = [{ school:'IIT Madras', degree:'Bachelor of Technology', graduationYear:2022 }];
+  const out = answerFields([
+    { id:'school', label:'Full name of the school', kind:'text', required:true },
+    { id:'schoolFull', label:'School full name', kind:'text', required:true },
+    { id:'university', label:'Full name of the university', kind:'text', required:true },
+    { id:'institution', label:'Full name of institution', kind:'text', required:true },
+    { id:'institutionName', label:'Institution name', kind:'text', required:true },
+    { id:'referrer', label:'Full name of referrer', kind:'text', required:true },
+    { id:'hiringManager', label:'Full name of the hiring manager', kind:'text', required:true },
+    { id:'employer', label:'Full name of your current employer', kind:'text', required:true },
+  ], { profile: p, job: ctx.job });
+  const byId = Object.fromEntries(out.map(a => [a.id, a]));
+  assert.equal(byId.school.value, 'IIT Madras');
+  assert.equal(byId.schoolFull.value, 'IIT Madras');
+  assert.equal(byId.university.value, 'IIT Madras');
+  assert.equal(byId.institution.value, 'IIT Madras');
+  assert.equal(byId.institutionName.value, 'IIT Madras');
+  assert.equal(byId.referrer.value, null);
+  assert.equal(byId.referrer.needsUser, true);
+  assert.equal(byId.hiringManager.value, null);
+  assert.equal(byId.hiringManager.needsUser, true);
+  assert.equal(byId.employer.value, null);
+  assert.equal(byId.employer.needsUser, true);
+});
+
 test('work authorization uses the job location and never guesses from home country', () => {
   const fields = [
     { id:'withUs', label:'Are you legally authorized to work with us?', kind:'radio', required:true, options:['Yes','No'] },

@@ -520,7 +520,7 @@ function applyRules(normalized, field, ctx) {
       || normalized === 'applicant name'
       || (
         /\bfull (?:legal )?name\b/.test(normalized)
-        && !/\b(?:mother|maiden|spouse|parent|guardian|employer|company|business|emergency|contact|reference|referee|manager)\b/.test(normalized)
+        && !/\b(?:mother|maiden|spouse|parent|guardian|employer|company|business|emergency|contact|reference|referee|manager|school|university|college|institution|degree|certification|referrer|organization|organisation)\b/.test(normalized)
       );
     if (fullName) {
       const full = [clean(personal.firstName), clean(personal.lastName)].filter(Boolean).join(' ');
