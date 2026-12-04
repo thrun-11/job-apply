@@ -1,0 +1,169 @@
+// scripts/classify.mjs — safety classifiers for the application run loop.
+// Pure text/URL logic: no browser, no filesystem, no network.
+
+/**
+ * Phrases that identify a bot wall (DataDome, Cloudflare, PerimeterX, Akamai).
+ * Checked before captcha because challenge pages often also mention a captcha.
+ */
+const BOTWALL_PATTERNS = [
+  /datadome/i,
+  /captcha-delivery/i,
+  /please enable (?:js|javascript) and (?:disable|cookies)/i,
+  /checking your browser/i,
+  /attention required/i,
+  /just a moment\.\.\./i,
+  /\bcf-chl\b/i,
+  /__cf_chl/i,
+  /\bcloudflare\b/i,
+  /\bperimeterx\b/i,
+  /\bpx-captcha\b/i,
+  /access to this page has been denied/i,
+  /\bakamai\b/i,
+  /reference #\d+/i,
+  /\bbot manager\b/i,
+];
+
+/** Challenge markers for captcha walls. */
+const CAPTCHA_PATTERN = /\brecaptcha\b|\bhcaptcha\b|\bturnstile\b|\bcaptcha\b|verify (?:that )?you are (?:a )?human/i;
+
+/** Text that means the posting can no longer be applied to. */
+const CLOSED_PATTERNS = [
+  /\b404\b/i,
+  /\bnot found\b/i,
+  /no longer available/i,
+  /no longer accepting/i,
+  /position (?:has been )?filled/i,
+  /job (?:posting )?(?:has )?expired/i,
+  /\bexpired\b/i,
+  /applications? (?:are |is )?closed/i,
+  /this job has been closed/i,
+  /job (?:is )?no longer (?:open|posted)/i,
+];
+
+/** Sign-in phrases that mark a login wall when no password field is visible. */
+const AUTH_PATTERNS = [
+  /\b(?:sign[- ]?in|log[- ]?in|login)\b/i,
+  /\bpassword\b/i,
+  /forgot (?:your )?password/i,
+  /continue with google/i,
+  /create an (?:account|profile)/i,
+];
+
+/** Page segments that name a listing or home page rather than a job posting. */
+const LISTING_SEGMENTS = new Set(['search', 'jobs', 'job', 'careers', 'career', 'openings', 'positions']);
+
+/** Lowercased pathname of `url`, or null when the URL cannot be parsed. */
+function pathOf(url) {
+  try {
+    return new URL(url).pathname.replace(/\/+$/, '') || '/';
+  } catch {
+    return null;
+  }
+}
+
+/** True when the path looks like a search or home page (a redirect target). */
+function isSearchOrHomeUrl(url) {
+  const path = pathOf(url);
+  if (path === null) return false;
+  if (path === '/') return true;
+
+  const segments = path.split('/').filter(Boolean).map((segment) => segment.toLowerCase());
+  if (segments.length === 0) return true;
+
+  const last = segments[segments.length - 1];
+  if (last === 'search') return true;
+  return segments.length === 1 && LISTING_SEGMENTS.has(last);
+}
+
+/** True when the path looks like an individual job posting or its apply page. */
+function isJobDetailUrl(url) {
+  const path = pathOf(url);
+  if (path === null) return false;
+  if (/\/apply\b/i.test(path)) return true;
+
+  const segments = path.split('/').filter(Boolean).map((segment) => segment.toLowerCase());
+  const jobIndex = segments.findIndex((segment) =>
+    ['job', 'jobs', 'position', 'positions', 'opening', 'openings'].includes(segment),
+  );
+  if (jobIndex === -1) return false;
+
+  const rest = segments.slice(jobIndex + 1);
+  return rest.length > 0 && !LISTING_SEGMENTS.has(rest[rest.length - 1]);
+}
+
+/** True when `text` matches any pattern in `patterns`. */
+function matchesAny(text, patterns) {
+  return patterns.some((pattern) => pattern.test(text));
+}
+
+/**
+ * Classify the page the run loop landed on.
+ *
+ * Priority: botwall → captcha → closed → auth → form → unknown. Bot walls and
+ * captchas win because nothing else on those pages is meaningful; `closed`
+ * comes before `auth` so a posting that expired into a login page is still
+ * reported as gone.
+ *
+ * @param {{ text?: string, url?: string, requestedUrl?: string, hasFormFields?: boolean }} input
+ * @returns {'closed'|'captcha'|'botwall'|'auth'|'form'|'unknown'}
+ */
+export function classifyPage({ text = '', url = '', requestedUrl = '', hasFormFields = false } = {}) {
+  const body = String(text ?? '');
+
+  if (matchesAny(body, BOTWALL_PATTERNS)) return 'botwall';
+  if (CAPTCHA_PATTERN.test(body)) return 'captcha';
+
+  if (matchesAny(body, CLOSED_PATTERNS)) return 'closed';
+  // A job URL that redirects to a search or home page means the posting is gone.
+  if (requestedUrl && isJobDetailUrl(requestedUrl) && isSearchOrHomeUrl(url)) return 'closed';
+
+  if (matchesAny(body, AUTH_PATTERNS)) return 'auth';
+  if (hasFormFields === true) return 'form';
+
+  return 'unknown';
+}
+
+/** Text on the final page that says the application was accepted. */
+const CONFIRMATION_TEXT_PATTERNS = [
+  /thank you for (?:applying|your application)/i,
+  /application (?:has been |was )?(?:received|submitted)/i,
+  /(?:successfully|your application was) (?:applied|submitted)/i,
+  /we(?:'ve| have) received your application/i,
+  /your application (?:was|has been) (?:received|submitted)/i,
+];
+
+/** Subject lines of an employer's confirmation email. */
+const CONFIRMATION_SUBJECT_PATTERNS = [
+  /application (?:received|submitted|confirmation)/i,
+  /thank you for (?:applying|your application)/i,
+  /we(?:'ve| have) received your application/i,
+  /your application (?:was|has been) (?:received|submitted)/i,
+];
+
+/** Final URL markers that indicate a confirmation page. */
+const CONFIRMATION_URL_PATTERN = /\b(?:confirm|confirmation|thank|thankyou|success)\b/i;
+
+/**
+ * Classify whether a submit actually went through.
+ *
+ * Visible errors mean the form rejected the submission, so they win over
+ * everything else. Confirmation requires positive evidence — matching page
+ * text, a confirmation URL, or a confirmation email subject. Anything
+ * inconclusive is `unconfirmed`, the safe default: never claim an application
+ * was sent on a guess.
+ *
+ * @param {{ pageText?: string, url?: string, emailSubject?: string|null, visibleErrors?: string[] }} input
+ * @returns {'confirmed'|'unconfirmed'|'errors'}
+ */
+export function classifySubmission({ pageText = '', url = '', emailSubject = null, visibleErrors = [] } = {}) {
+  if (Array.isArray(visibleErrors) && visibleErrors.length > 0) return 'errors';
+
+  const body = String(pageText ?? '');
+  if (matchesAny(body, CONFIRMATION_TEXT_PATTERNS)) return 'confirmed';
+  if (CONFIRMATION_URL_PATTERN.test(String(url ?? ''))) return 'confirmed';
+
+  const subject = String(emailSubject ?? '');
+  if (subject && matchesAny(subject, CONFIRMATION_SUBJECT_PATTERNS)) return 'confirmed';
+
+  return 'unconfirmed';
+}
