@@ -130,7 +130,7 @@ Expected: FAIL — `Cannot find module '../scripts/db.mjs'`.
 
 - [ ] **Step 3: Implement `scripts/db.mjs`**
 
-Create `package.json` (`"type": "module"`, scripts: `"test": "node --test test/"`, dependencies `better-sqlite3`, `imapflow`, `mailparser`; dev `jsdom`). Create `.gitignore` with `node_modules/`, `artifacts/`, `data/`, `.env`. Implement `openDb` (mkdir `$JOBAPPLY_HOME`, open, `migrate`), `migrate` with the schema in the design, and the repository functions using prepared statements. `id` is `crypto.randomUUID()`; timestamps are ISO strings.
+Create `package.json` (`"type": "module"`, scripts: `"test": "node --test test/"`, dependencies `better-sqlite3`, `imapflow`, `mailparser`; dev `jsdom`). The repository is already initialized; do not run `git init` again. Run `npm install` so `better-sqlite3` and `jsdom` are available. Create `.gitignore` with `node_modules/`, `artifacts/`, `data/`, `.env`, `.superpowers/`. Implement `openDb` (mkdir `$JOBAPPLY_HOME`, open, `migrate`), `migrate` with the schema in the design, and the repository functions using prepared statements. `id` is `crypto.randomUUID()`; timestamps are ISO strings.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -140,7 +140,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git init && git add package.json .gitignore scripts/db.mjs test/db.test.mjs
+git add package.json package-lock.json .gitignore scripts/db.mjs test/db.test.mjs
 git commit -m "feat: scaffold project and SQLite store"
 ```
 
@@ -359,7 +359,7 @@ Expected: FAIL — module not found.
 
 - [ ] **Step 3: Implement `scripts/preflight.mjs`**
 
-Order: profile validation → supported ATS → duplicate (excluding the app itself) → daily cap (count applications created today with status in `QUEUED|SENDING|SENT|SENT_UNCONFIRMED|COMPLETED`) → company cap. Messages name the limit and the current count.
+Order: profile validation → supported ATS → duplicate (excluding the app itself) → daily cap (count applications created today with status in `QUEUED|SENDING|SENT|SENT_UNCONFIRMED|COMPLETED`) → company cap (same statuses, same day, excluding the current app and `FAILED|SKIPPED`). Messages name the limit and the current count.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -486,14 +486,12 @@ git commit -m "feat: deterministic answer rules"
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 
 function run(html) {
-  const dom = new JSDOM(html);
+  const dom = new JSDOM(html, { runScripts: 'outside-only' });
   const code = fs.readFileSync(new URL('../skill/scripts/extract.js', import.meta.url), 'utf8');
-  const ctx = vm.createContext({ document: dom.window.document, window: dom.window, console });
-  return vm.runInContext(code, ctx);
+  return dom.window.eval(code);
 }
 
 test('extracts labels, kinds, required and radio groups; skips honeypots', () => {
@@ -543,18 +541,16 @@ git commit -m "feat: browser field extraction"
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 
 test('sets text, select, radio and checkbox values with events', () => {
   const dom = new JSDOM(`<input id="a" data-jobapply-id="ja1"><select id="b" data-jobapply-id="ja2"><option>Yes</option><option>No</option></select>
-    <input type="radio" name="r" value="y" data-jobapply-group="ja3" data-jobapply-idx="0"><input type="radio" name="r" value="n" data-jobapply-group="ja3" data-jobapply-idx="1">`);
+    <input type="radio" name="r" value="y" data-jobapply-group="ja3" data-jobapply-idx="0"><input type="radio" name="r" value="n" data-jobapply-group="ja3" data-jobapply-idx="1">`, { runScripts: 'outside-only' });
   const events = [];
   dom.window.document.getElementById('a').addEventListener('input', () => events.push('input'));
   const code = fs.readFileSync(new URL('../skill/scripts/fill.js', import.meta.url), 'utf8');
-  const ctx = vm.createContext({ document: dom.window.document, window: dom.window, Event: dom.window.Event, console });
-  ctx.__jobapplyAnswers = { ja1: 'Arno', ja2: 'No', ja3: 'y' };
-  const out = vm.runInContext(code, ctx);
+  dom.window.__jobapplyAnswers = { ja1: 'Arno', ja2: 'No', ja3: 'y' };
+  const out = dom.window.eval(code);
   assert.equal(dom.window.document.getElementById('a').value, 'Arno');
   assert.equal(dom.window.document.getElementById('b').value, 'No');
   assert.equal(dom.window.document.querySelector('[value=y]').checked, true);
@@ -883,7 +879,9 @@ git commit -m "feat: run artifacts"
   - `queue add --file <jobs.json>` — array of `{tsentaJobId,url,canonicalUrl,company,title,location,ats}`; prints `{added, skipped}`.
   - `queue list [--status S]` — JSON array.
   - `preflight <appId>` — prints `{ok, code?, message?}`.
-  - `answers --app <id> --fields <file.json>` — prints `FieldAnswer[]`.
+  - `answers --app <id> --fields <file.json> [--job <file.json>]` — prints `FieldAnswer[]`; `--job` supplies `{title,company,location,description}` from the cached Tsenta details.
+  - `render --app <id> --resume <file.json> --out <path>` — renders a tailored resume PDF.
+  - `mail --since <iso> --hints <csv>` — prints `{code?,link?,subject?}` or `null`.
   - `record --app <id> --status <S> [--confirmation <text>] [--parked-reason <text>]` — updates and logs.
   - `status` — counts by status.
   - `parked` — list with `parked_reason`.
@@ -1004,27 +1002,25 @@ git commit -m "feat: skill playbook and ATS references"
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 import { answerFields } from '../scripts/answers.mjs';
 import { emptyProfile } from '../scripts/profile.mjs';
 
-function js(file, ctx) {
-  return vm.runInContext(fs.readFileSync(new URL(file, import.meta.url), 'utf8'), ctx);
+function js(file, window) {
+  return window.eval(fs.readFileSync(new URL(file, import.meta.url), 'utf8'));
 }
 
 test('extract → answer → fill on a Greenhouse fixture', () => {
-  const dom = new JSDOM(fs.readFileSync(new URL('./fixtures/greenhouse.html', import.meta.url), 'utf8'));
-  const ctx = { document: dom.window.document, window: dom.window, Event: dom.window.Event, console, globalThis: dom.window };
-  const fields = js('../skill/scripts/extract.js', ctx);
+  const dom = new JSDOM(fs.readFileSync(new URL('./fixtures/greenhouse.html', import.meta.url), 'utf8'), { runScripts: 'outside-only' });
+  const fields = js('../skill/scripts/extract.js', dom.window);
   const p = emptyProfile();
   Object.assign(p.personal, { firstName:'Arno', lastName:'Dorian', email:'jobs@arno.dev', phone:'+9190', city:'Chennai', country:'IN' });
   Object.assign(p.logistics, { salaryExpectation:'1', noticePeriod:'1', earliestStart:'2026-01-01', willingToRelocate:true, yearsOfExperience:3 });
   p.workAuth.authorizedCountries = ['IN'];
   const answers = answerFields(fields, { profile: p, job: { title:'AI Engineer', company:'Acme', location:'Chennai', description:'' } });
   const map = Object.fromEntries(answers.filter(a => a.value != null).map(a => [a.id, a.value]));
-  ctx.__jobapplyAnswers = map;
-  js('../skill/scripts/fill.js', ctx);
+  dom.window.__jobapplyAnswers = map;
+  js('../skill/scripts/fill.js', dom.window);
   assert.equal(dom.window.document.getElementById('first').value, 'Arno');
   assert.equal(dom.window.document.getElementById('email').value, 'jobs@arno.dev');
   assert.equal(dom.window.document.querySelector('[name=auth][value=yes]').checked, true);
