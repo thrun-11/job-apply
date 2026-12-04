@@ -47,7 +47,7 @@ inside the project. Never put an uploaded file in `~/.jobapply`.
 |---|---|
 | `setup` | One-time import of the Tsenta resume profile plus the six missing facts. |
 | `queue` | Pick Tsenta jobs, canonicalize their URLs, and enqueue them. |
-| `run` | Process `QUEUED` jobs. Dry-run by default; `--live` submits. |
+| Run the queue | Workflow, not a CLI command: process `QUEUED` jobs using the individual commands in `references/run-loop.md`. Dry-run by default; `--live` submits. |
 | `status` | Counts by status. |
 | `parked` | Rows that need the user, with `parkedReason`. |
 
@@ -272,10 +272,14 @@ No job can be queued before that.
    `status`, `attempts`, `confirmation`, `parkedReason`, `createdAt`,
    `updatedAt`).
 
-## `run` — process the queue
+## Run the queue
 
-`job-apply run` is a dry run: it tailors, opens, extracts, answers, fills, and
-uploads, then stops before Submit and reports. `job-apply run --live` submits.
+There is no `run` subcommand. The executable steps are the individual
+`node scripts/cli.mjs ...` calls in `references/run-loop.md`; do not invent a
+wrapper. The workflow is a dry run by default: it tailors, opens, extracts,
+answers, fills, and uploads, then stops before Submit and reports. Only an
+explicit `--live` in the user's request (or an explicit "run live" from the
+user) enables Submit.
 
 Read **`references/run-loop.md`** and follow it exactly. It gives the command,
 expected stdout, park condition, and operator message for every step.
@@ -283,7 +287,7 @@ expected stdout, park condition, and operator message for every step.
 Batch rules:
 
 - Process `QUEUED` rows oldest first, one at a time.
-- Dry-run is the default. Only an explicit `--live` in the invocation, or an
+- Dry-run is the default. Only an explicit `--live` in the user's request, or an
   explicit "run live" from the user, enables Submit.
 - **First live batch:** do a fill-only pass for the whole batch, show one digest
   with the per-job resume diff, every answer and its source, and every

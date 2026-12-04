@@ -12,3 +12,11 @@ test('skill frontmatter and command surface exist', () => {
   for (const cmd of ['setup', 'queue', 'preflight', 'answers', 'record', 'status', 'parked']) assert.match(skill, new RegExp(cmd));
   for (const f of ['references/run-loop.md','references/answer-policy.md','references/ats-greenhouse.md','references/ats-lever.md','references/ats-ashby.md','scripts/extract.js','scripts/fill.js']) assert.ok(fs.existsSync(new URL(f, root)));
 });
+
+test('run loop follows ATS open/extract steps and validates every answer', () => {
+  const runLoop = read('references/run-loop.md');
+  const skill = read('SKILL.md');
+  assert.match(runLoop, /Open and extract/i);
+  assert.match(runLoop, /validate every non-null answer/i);
+  assert.doesNotMatch(skill, /job-apply run/);
+});

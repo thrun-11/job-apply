@@ -218,8 +218,20 @@ node scripts/cli.mjs record --app "$APP_ID" --status PARKED \
   --parked-reason "host <host> is not in the claude-chrome allowlist; allow it, then rerun this job"
 ```
 
-Never work around the allowlist. Never open an employer's embedded iframe as
-the top page; use the canonical ATS board URL.
+Then follow the matching `references/ats-*.md` **Open and extract** procedure
+for the page wait and the optional Apply click before step 5:
+
+- Greenhouse: wait 2 seconds. If the page shows `Apply` or `Apply for this job`
+  instead of the form, click it once and wait again.
+- Lever: wait 2 seconds. If the posting page is open instead of `/apply`, click
+  `Apply for this job` once and wait again.
+- Ashby: wait 3 seconds. If the page shows `Apply` instead of the form, click it
+  once and wait again.
+
+Do not extract from the posting page when an Apply control leads to the form.
+The extraction call itself stays in step 6. Never work around the allowlist.
+Never open an employer's embedded iframe as the top page; use the canonical ATS
+board URL.
 
 ### 5. Classify the landing page
 
@@ -311,7 +323,11 @@ Write it verbatim to `$RUN/fields-page-1.json`. `kind` can be `text`, `email`,
 `tel`, `url`, `number`, `date`, `textarea`, `select`, `radio`, `checkbox`,
 `file`, or another HTML input type.
 
-If the array is empty, the page is not a form. Park with
+If the array is empty, apply the ATS reference's retry before parking. Ashby
+explicitly allows a second extraction after 2–3 seconds because the SPA may
+still be rendering. On Greenhouse or Lever, if an `Apply` / `Apply for this
+job` control is present, click it once, wait 2 seconds, and extract again. Only
+if the second extraction is still empty do you park with
 `no application form found at <current URL>; inspect the page, then rerun this
 job`. Do not go hunting through other tabs or iframes.
 
@@ -386,6 +402,85 @@ object keyed by field id:
 Textareas may hold multi-line strings. Radio/checkbox group values are the exact
 option text, or an array of exact option texts for a multi-select checkbox
 group.
+
+Validate every non-null answer in the final map against
+`references/answer-policy.md` before filling. This catches CLI values that used
+fuzzy option matching or a raw profile string where the field needs a different
+format, and any Claude-added answer that drifted from the policy:
+
+```bash
+node --input-type=module -e '
+import fs from "node:fs";
+const fields = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const answers = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const profile = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+
+const norm = (value) => String(value ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/g, " ");
+const isIsoDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(String(value));
+const isPlainNumber = (value) => /^\d+(?:\.\d+)?$/.test(String(value).trim());
+const optionText = (option) => typeof option === "string" ? option : (option?.label ?? option?.text ?? option?.value ?? "");
+
+const issues = [];
+for (const field of fields) {
+  if (!Object.prototype.hasOwnProperty.call(answers, field.id)) continue;
+  const value = answers[field.id];
+  if (value === null || value === undefined) continue;
+
+  const values = Array.isArray(value) ? value : [value];
+  const label = norm(field.label);
+  const options = Array.isArray(field.options) ? field.options.map(optionText) : [];
+  const where = `"${field.label}" (${field.id})`;
+
+  if (options.length > 0) {
+    for (const item of values) {
+      if (!options.some((option) => norm(option) === norm(item))) {
+        issues.push(`${where}: "${item}" is not an exact option`);
+      }
+    }
+  }
+
+  if (/\b(?:salary|compensation|ctc|pay)\b/.test(label) && field.kind === "number") {
+    for (const item of values) {
+      if (!isPlainNumber(item)) issues.push(`${where}: salary "${item}" is not a plain number`);
+    }
+  }
+
+  const dateLabel = /\bnotice period\b|\bnotice required\b|\bhow much notice\b|\bhow soon can you start\b|\bwhen can you start\b|\bavailability to start\b|\bavailable to start\b|\bstart date\b|\bearliest start\b|\bdate available\b|\bavailable start date\b|\bjoining date\b/.test(label);
+  if (dateLabel && field.kind === "date") {
+    for (const item of values) {
+      if (!isIsoDate(item)) issues.push(`${where}: "${item}" is not an ISO date`);
+    }
+  }
+
+  const marketing = /\b(?:marketing|sms|text messages?|promotional|newsletter|job alerts?|email (?:updates|offers|alerts))\b/.test(label);
+  const privacy = /\b(?:privacy|terms|conditions|data processing|data protection|gdpr)\b/.test(label);
+  if (marketing && privacy) issues.push(`${where}: combined marketing/terms consent needs the operator`);
+
+  const clearance = /\bclearance\b/.test(label);
+  if (clearance) {
+    const recorded = String(profile?.workAuth?.clearance ?? "").trim();
+    if (!recorded) issues.push(`${where}: clearance is not recorded in the profile`);
+    for (const item of values) {
+      if (recorded && norm(item) !== norm(recorded)) issues.push(`${where}: "${item}" does not match recorded clearance "${recorded}"`);
+    }
+  }
+
+  if (/\bsocial security\b|\bssn\b|\bnational id\b|\bbank account\b|\brouting number\b|\bcriminal\b|\bbackground check\b|\bdrug test\b|\bpassword\b/.test(label)) {
+    issues.push(`${where}: sensitive question needs the operator`);
+  }
+}
+
+process.stdout.write(JSON.stringify({ ok: issues.length === 0, issues }, null, 2) + "\n");
+if (issues.length > 0) process.exitCode = 1;
+' "$RUN/fields-page-1.json" "$RUN/answers-page-1.json" "$JOBAPPLY_HOME/profile.json" > "$RUN/answer-check.json"
+cat "$RUN/answer-check.json"
+```
+
+Expected: `{ "ok": true, "issues": [] }`. If `ok` is `false`, park with
+`answer policy check failed: <issues joined by "; ">` and do not fill. A field
+with no options is not exempt from the label rules; a combined
+marketing/terms checkbox always parks, even though the deterministic rules
+would otherwise answer "No".
 
 ### 8. Fill
 
