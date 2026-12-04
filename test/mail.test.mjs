@@ -8,9 +8,62 @@ test('extracts codes and links from verification emails', () => {
   assert.equal(extractLink('Verify: https://acme.workday.com/verify?t=abc'), 'https://acme.workday.com/verify?t=abc');
 });
 
+test('does not treat month-name or space-separated dates as codes', () => {
+  assert.equal(extractCode('We received your application on December 4, 2024.'), null);
+  assert.equal(extractCode('Thanks for applying on 2024 12 04.'), null);
+});
+
+test('only returns https links and preserves balanced parentheses', () => {
+  assert.equal(extractLink('Verify: http://acme.workday.com/verify?t=abc'), null);
+  assert.equal(
+    extractLink('Activate: https://acme.workday.com/confirm?token=(abc)'),
+    'https://acme.workday.com/confirm?token=(abc)',
+  );
+  assert.equal(
+    extractLink('Confirm: https://acme.workday.com/confirm?token=(abc).'),
+    'https://acme.workday.com/confirm?token=(abc)',
+  );
+  assert.equal(extractLink('(https://acme.workday.com/verify?t=abc)'), 'https://acme.workday.com/verify?t=abc');
+});
+
 test('returns null when the inbox has nothing within the timeout', async () => {
   const imap = { search: async () => [], fetchMessage: async () => null };
   assert.equal(await fetchVerification({ imap, since: new Date(), hints: ['greenhouse'], timeoutMs: 50 }), null);
+});
+
+test('closes the imap adapter after a successful fetch', async () => {
+  let closes = 0;
+  const imap = {
+    search: async () => [1],
+    fetchMessage: async () => ({
+      from: 'no-reply@greenhouse.io',
+      subject: 'Verify your application',
+      text: 'Your verification code is 123456.',
+    }),
+    close: async () => {
+      closes += 1;
+    },
+  };
+
+  assert.deepEqual(
+    await fetchVerification({ imap, since: new Date(), hints: ['greenhouse'], timeoutMs: 100 }),
+    { code: '123456', subject: 'Verify your application' },
+  );
+  assert.equal(closes, 1);
+});
+
+test('closes the imap adapter after a timeout', async () => {
+  let closes = 0;
+  const imap = {
+    search: async () => [],
+    fetchMessage: async () => null,
+    close: async () => {
+      closes += 1;
+    },
+  };
+
+  assert.equal(await fetchVerification({ imap, since: new Date(), timeoutMs: 20 }), null);
+  assert.equal(closes, 1);
 });
 
 test('prefers the message matching the sender/subject hints', async () => {

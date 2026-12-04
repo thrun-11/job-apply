@@ -4,6 +4,32 @@
 
 const CODE_KEYWORDS = /\b(?:code|verification|passcode)\b/i;
 
+const MONTH_NAME =
+  '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+
+/** Date forms whose numeric parts must never be mistaken for a code. */
+const DATE_PATTERNS = [
+  // December 4, 2024 / Dec 4th 2024
+  new RegExp(`\\b${MONTH_NAME}\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+\\d{4})?\\b`, 'gi'),
+  // December 2024 / Dec, 2024
+  new RegExp(`\\b${MONTH_NAME}\\s*,?\\s*\\d{4}\\b`, 'gi'),
+  // 4 December 2024 / 4th Dec, 2024
+  new RegExp(`\\b\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTH_NAME},?\\s+\\d{4}\\b`, 'gi'),
+  // 2024 12 04
+  /\b\d{4}\s+\d{1,2}\s+\d{1,2}\b/g,
+  // 04 12 2024
+  /\b\d{1,2}\s+\d{1,2}\s+\d{4}\b/g,
+];
+
+/** Blank out date substrings so their numeric parts cannot be codes. */
+function withoutDates(text) {
+  let masked = text;
+  for (const pattern of DATE_PATTERNS) {
+    masked = masked.replace(pattern, (match) => ' '.repeat(match.length));
+  }
+  return masked;
+}
+
 /** Return a 4–8 digit code, preferring one near "code"/"verification". */
 export function extractCode(text) {
   if (typeof text !== 'string' || text.length === 0) return null;
@@ -14,17 +40,42 @@ export function extractCode(text) {
 
   // Fallback: a standalone 4–8 digit number that is not part of a date or word.
   const standalone = /(?<![A-Za-z\d\-/.])\d{4,8}(?!\d|[A-Za-z]|[-/.]\d)/g;
-  const match = standalone.exec(text);
+  const match = standalone.exec(withoutDates(text));
   return match ? match[0] : null;
 }
 
-/** Return the first https(s) link that looks like a verification action. */
+/** Strip trailing punctuation, dropping a closing bracket only when unbalanced. */
+function trimUrlPunctuation(url) {
+  let cleaned = url.replace(/[.,;:!?]+$/g, '');
+  const pairs = [
+    ['(', ')'],
+    ['[', ']'],
+    ['{', '}'],
+  ];
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [open, close] of pairs) {
+      if (!cleaned.endsWith(close)) continue;
+      const opens = cleaned.split(open).length - 1;
+      const closes = cleaned.split(close).length - 1;
+      if (closes > opens) {
+        cleaned = cleaned.slice(0, -1);
+        changed = true;
+      }
+    }
+  }
+  return cleaned;
+}
+
+/** Return the first https link that looks like a verification action. */
 export function extractLink(text) {
   if (typeof text !== 'string' || text.length === 0) return null;
 
-  const urls = text.match(/https?:\/\/[^\s<>"']+/gi) ?? [];
+  const urls = text.match(/\bhttps:\/\/[^\s<>"']+/gi) ?? [];
   for (const url of urls) {
-    const cleaned = url.replace(/[),.;!?]+$/g, '');
+    const cleaned = trimUrlPunctuation(url);
     if (/verify|confirm|activate/i.test(cleaned)) return cleaned;
   }
   return null;
@@ -61,46 +112,56 @@ export async function fetchVerification({ imap, since, hints = [], timeoutMs = 1
   const deadline = Date.now() + Math.max(0, timeoutMs);
   const seen = new Set();
 
-  for (;;) {
-    let ids = [];
-    try {
-      ids = await imap.search(['UNSEEN', ['SINCE', since]]);
-    } catch {
-      ids = [];
-    }
-
-    const candidates = [];
-    for (const id of Array.isArray(ids) ? ids : []) {
-      if (seen.has(id)) continue;
-      let message;
+  try {
+    for (;;) {
+      let ids = [];
       try {
-        message = await imap.fetchMessage(id);
+        ids = await imap.search(['UNSEEN', ['SINCE', since]]);
       } catch {
-        continue;
+        ids = [];
       }
-      if (!message) continue;
 
-      seen.add(id);
-      candidates.push({ message, score: hintScore(message, hints) });
+      const candidates = [];
+      for (const id of Array.isArray(ids) ? ids : []) {
+        if (seen.has(id)) continue;
+        let message;
+        try {
+          message = await imap.fetchMessage(id);
+        } catch {
+          continue;
+        }
+        if (!message) continue;
+
+        seen.add(id);
+        candidates.push({ message, score: hintScore(message, hints) });
+      }
+
+      candidates.sort((a, b) => b.score - a.score);
+
+      for (const { message } of candidates) {
+        const code = extractCode(message.text);
+        const link = extractLink(message.text);
+        if (!code && !link) continue;
+
+        const result = {};
+        if (code) result.code = code;
+        if (link) result.link = link;
+        if (message.subject) result.subject = message.subject;
+        return result;
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return null;
+      await sleep(Math.min(POLL_INTERVAL_MS, remaining));
     }
-
-    candidates.sort((a, b) => b.score - a.score);
-
-    for (const { message } of candidates) {
-      const code = extractCode(message.text);
-      const link = extractLink(message.text);
-      if (!code && !link) continue;
-
-      const result = {};
-      if (code) result.code = code;
-      if (link) result.link = link;
-      if (message.subject) result.subject = message.subject;
-      return result;
+  } finally {
+    if (typeof imap.close === 'function') {
+      try {
+        await imap.close();
+      } catch {
+        // A close failure must not hide the verification result.
+      }
     }
-
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return null;
-    await sleep(Math.min(POLL_INTERVAL_MS, remaining));
   }
 }
 
@@ -157,6 +218,23 @@ export function createImapClient() {
     }
   };
 
+  const close = async () => {
+    if (!clientPromise) return;
+    let client;
+    try {
+      client = await clientPromise;
+    } catch {
+      return;
+    }
+    if (client && typeof client.logout === 'function' && !client.isClosed) {
+      try {
+        await client.logout();
+      } catch {
+        // Best-effort logout; the connection is unusable either way.
+      }
+    }
+  };
+
   return {
     async search(criteria) {
       return withMailbox(async (client) => {
@@ -181,5 +259,8 @@ export function createImapClient() {
         };
       });
     },
+
+    close,
+    logout: close,
   };
 }
