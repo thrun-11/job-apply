@@ -1,0 +1,711 @@
+# Run loop
+
+This is the exact per-job sequence. Follow it in order. Every step names the
+command or tool, the expected result, and the park branch. Do not improvise a
+shortcut around a park.
+
+Set these once per session:
+
+```bash
+export JOBAPPLY_ROOT="${JOBAPPLY_ROOT:-$HOME/jobapply}"
+export JOBAPPLY_HOME="${JOBAPPLY_HOME:-$HOME/.jobapply}"
+cd "$JOBAPPLY_ROOT"
+```
+
+`APP_ID` is the queue row id. `RUN` is `artifacts/<APP_ID>`, created in step 2.
+Artifact names below use page `1`; for a multi-page form, substitute the current
+page number (`page-2.json`, `fields-page-2.json`, `answers-page-2.json`, ...).
+
+## Batch start
+
+```bash
+node scripts/cli.mjs status
+node scripts/cli.mjs queue list --status QUEUED
+node scripts/cli.mjs settings get trust_after_first_live
+```
+
+Process `QUEUED` rows oldest first, one at a time. `queue list` returns an array
+of rows; each row has `id`, `canonicalUrl`, `url`, `company`, `title`,
+`location`, `ats`, and `status`.
+
+Dry-run is the default. Submit only when the invocation contained `--live` or
+the user explicitly said to run live.
+
+- If `settings get trust_after_first_live` prints
+  `{"key":"trust_after_first_live","value":"true"}`, this is a trusted batch:
+  after the one batch confirmation, submit each job.
+- Otherwise this is the first live batch: do the fill-only pass described under
+  "Consent and the first live batch" before any Submit click.
+
+## Per job
+
+### 1. Preflight
+
+```bash
+node scripts/cli.mjs preflight "$APP_ID"
+```
+
+Success prints:
+
+```json
+{ "ok": true }
+```
+
+Failure prints:
+
+```json
+{ "ok": false, "code": "UNSUPPORTED_ATS", "message": "..." }
+```
+
+Branch exactly:
+
+| `code` | Action |
+|---|---|
+| `ok: true` | Continue to step 2. |
+| `ALREADY_APPLIED` | `node scripts/cli.mjs record --app "$APP_ID" --status SKIPPED`. Report the duplicate id from `message`; do not apply. |
+| `UNSUPPORTED_ATS` | `node scripts/cli.mjs record --app "$APP_ID" --status SKIPPED`. Report the ATS; do not open it. |
+| `DAILY_CAP` | Stop the batch. Leave this and all later rows `QUEUED`. Tell the user the cap is reached. |
+| `COMPANY_CAP` | Skip every row for this company and leave them `QUEUED`; continue with the next company. If every remaining row is that company, end the batch. |
+| `MISSING_PROFILE` | Stop the batch. Run `setup` (see `SKILL.md`), then rerun. |
+
+`message` is operator-facing; quote it, never paraphrase it into a guessed
+cause.
+
+### 2. Prepare the run directory and inputs
+
+```bash
+RUN="$(node --input-type=module -e '
+import { runDir } from "./scripts/artifacts.mjs";
+process.stdout.write(runDir(process.argv[1]) + "\n");
+' "$APP_ID")"
+```
+
+Write `$RUN/job.json` from the Tsenta `get-job-details` result for this row:
+
+```json
+{
+  "title": "<job title>",
+  "company": "<company>",
+  "location": "<location>",
+  "description": "<full job description>",
+  "url": "<canonical URL>"
+}
+```
+
+Write the original resume exactly as stored in the profile:
+
+```bash
+node --input-type=module -e '
+import fs from "node:fs";
+const profile = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+process.stdout.write(JSON.stringify(profile.resume?.doc ?? {}, null, 2) + "\n");
+' "$JOBAPPLY_HOME/profile.json" > "$RUN/resume-original.json"
+```
+
+If `resume-original.json` is `{}`, stop and fix the setup import; never tailor
+an empty resume.
+
+### 3. Tailor and render
+
+Build the prompt with the existing module, not with ad-hoc prose:
+
+```bash
+node --input-type=module -e '
+import fs from "node:fs";
+import { buildTailorPrompt } from "./scripts/tailor.mjs";
+const job = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const resume = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+process.stdout.write(buildTailorPrompt({ job, profile: resume }) + "\n");
+' "$RUN/job.json" "$RUN/resume-original.json" > "$RUN/tailor-prompt.txt"
+```
+
+Read `tailor-prompt.txt` and write the reply to `$RUN/tailored.json`. Keep the
+same shape as the original. Rewrite the summary and at most four bullets using
+keywords from the job description. Never add or remove an employer, title, date,
+or degree.
+
+Validate:
+
+```bash
+node --input-type=module -e '
+import fs from "node:fs";
+import { validateTailored, diffLines } from "./scripts/tailor.mjs";
+const original = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const tailored = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const lines = (resume) => [
+  resume.summary ?? "",
+  ...(Array.isArray(resume.experience) ? resume.experience : []).flatMap((job) => [
+    `${job.title ?? ""} at ${job.company ?? ""}`,
+    ...(Array.isArray(job.bullets) ? job.bullets : [])
+  ]),
+  ...(Array.isArray(resume.education) ? resume.education.map((e) => `${e.degree ?? ""} ${e.school ?? ""}`) : []),
+  ...(Array.isArray(resume.skills) ? resume.skills : [])
+].filter((line) => String(line).trim() !== "").join("\n");
+const errors = validateTailored(original, tailored);
+const diff = diffLines(lines(original), lines(tailored));
+process.stdout.write(JSON.stringify({ ok: errors.length === 0, errors, diff }, null, 2) + "\n");
+if (errors.length) process.exitCode = 1;
+' "$RUN/resume-original.json" "$RUN/tailored.json" > "$RUN/tailor-check.json"
+cat "$RUN/tailor-check.json"
+```
+
+Expected:
+
+```json
+{
+  "ok": true,
+  "errors": [],
+  "diff": { "added": ["..."], "removed": ["..."] }
+}
+```
+
+If `errors` is non-empty, fix `tailored.json` and validate again. Never render a
+resume that fails validation. If the diff is empty, the resume was not tailored;
+that is allowed but say so in the digest.
+
+Render:
+
+```bash
+node scripts/cli.mjs render --app "$APP_ID" --resume "$RUN/tailored.json" --out "$RUN/resume.pdf"
+```
+
+Expected:
+
+```json
+{ "app": "<APP_ID>", "path": "/absolute/jobapply/artifacts/<APP_ID>/resume.pdf" }
+```
+
+Use the absolute `path` for the upload. It must be under `artifacts/`.
+If the PDF content overflows the template, shorten wording inside existing
+bullets and re-render; never delete a credential to make it fit.
+
+### 4. Open the posting
+
+Before navigating, confirm that `canonicalUrl` is a real ATS board URL:
+
+```bash
+node --input-type=module -e '
+import { detectAts, hostOf } from "./scripts/ats.mjs";
+const url = process.argv[1];
+const ats = detectAts(url);
+const host = hostOf(url);
+const atsHosts = ["greenhouse.io", "lever.co", "ashbyhq.com"];
+const onAts = atsHosts.some((domain) => host === domain || host.endsWith("." + domain));
+process.stdout.write(JSON.stringify({ ats, host, onAts }) + "\n");
+' "<canonicalUrl>"
+```
+
+If `onAts` is `false`, the form is still embedded on the employer's page (the
+queue stored the input URL because the iframe could not be resolved). Park now:
+
+```bash
+node scripts/cli.mjs record --app "$APP_ID" --status PARKED \
+  --parked-reason "embedded ATS form needs resolution; canonical URL unknown"
+```
+
+Otherwise get a tab and navigate:
+
+```text
+mcp__claude-chrome__tabs_context_mcp: { "createIfEmpty": true }
+mcp__claude-chrome__navigate: { "url": "<canonicalUrl>", "tabId": <TAB_ID> }
+```
+
+A permission-denied result means the host is not in the operator's allowlist.
+Park with the host name:
+
+```bash
+node scripts/cli.mjs record --app "$APP_ID" --status PARKED \
+  --parked-reason "host <host> is not in the claude-chrome allowlist; allow it, then rerun this job"
+```
+
+Never work around the allowlist. Never open an employer's embedded iframe as
+the top page; use the canonical ATS board URL.
+
+### 5. Classify the landing page
+
+Read the visible text and write `$RUN/page-1.json`:
+
+```text
+mcp__claude-chrome__get_page_text: { "tabId": <TAB_ID>, "max_chars": 50000 }
+```
+
+Write the file with the Write tool, starting with `hasFormFields: false` (the
+page's controls are not known yet):
+
+```json
+{
+  "text": "<visible page text>",
+  "url": "<current URL>",
+  "requestedUrl": "<canonicalUrl>",
+  "hasFormFields": false
+}
+```
+
+Run the classifier:
+
+```bash
+node --input-type=module -e '
+import fs from "node:fs";
+import { classifyPage } from "./scripts/classify.mjs";
+const input = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+process.stdout.write(classifyPage(input) + "\n");
+' "$RUN/page-1.json"
+```
+
+It prints exactly one of `closed`, `captcha`, `botwall`, `auth`, `form`,
+`unknown`. With `hasFormFields: false`, `form` cannot appear yet.
+
+Two classifier false positives are common on real application pages:
+
+- The reCAPTCHA attribution footer ("This site is protected by reCAPTCHA and the
+  Google Privacy Policy and Terms of Service apply"). Remove that sentence from
+  `text` before classifying; it is a notice, not a challenge. Keep any real
+  challenge text such as "Verify you are human".
+- A header "Sign in" link on an otherwise open form. If the classifier returns
+  `auth` only because of that link, and step 6 extracts application fields with
+  no password field, continue as `form`. A password field, or a page with no
+  application fields, is a real login wall and parks.
+
+| Result | Action |
+|---|---|
+| `closed` | Park: `posting closed or no longer accepting applications at <current URL>`. |
+| `captcha` | Park: `captcha present at <current URL>; solve it in Chrome, then rerun this job`. |
+| `botwall` | Park: `bot wall at <host>; complete the check in Chrome, then rerun this job`. |
+| `auth` | Park unless the exception above applies: `sign-in required at <current URL>; sign in yourself (never create an employer account), then rerun this job`. |
+| `unknown` | Continue to step 6. A page with no challenge text may still be a form; step 6 settles it. |
+| `form` | Continue to step 6. |
+
+Park command, with the reason text from the table:
+
+```bash
+node scripts/cli.mjs record --app "$APP_ID" --status PARKED --parked-reason "<reason>"
+```
+
+`unknown` is a park, not a reason to keep clicking. `closed` is a park even
+though it cannot be fixed; the user decides whether to remove it.
+
+### 6. Extract fields
+
+Read `skill/scripts/extract.js` and pass its entire contents as the script. Do
+not edit the script inline, do not append a wrapper, and do not call
+`collectFields` yourself:
+
+```text
+mcp__claude-chrome__javascript_tool:
+  action: "javascript_exec"
+  tabId: <TAB_ID>
+  text: |
+    <entire contents of skill/scripts/extract.js, verbatim>
+```
+
+The completion value is an array:
+
+```json
+[
+  { "id": "ja1", "label": "First name", "kind": "text", "required": true, "name": "first_name" },
+  { "id": "ja2", "label": "Work authorization", "kind": "select", "required": true, "options": ["Yes", "No"] }
+]
+```
+
+Write it verbatim to `$RUN/fields-page-1.json`. `kind` can be `text`, `email`,
+`tel`, `url`, `number`, `date`, `textarea`, `select`, `radio`, `checkbox`,
+`file`, or another HTML input type.
+
+If the array is empty, the page is not a form. Park with
+`no application form found at <current URL>; inspect the page, then rerun this
+job`. Do not go hunting through other tabs or iframes.
+
+If the array is non-empty, rewrite `page-1.json` with `hasFormFields: true` and
+run the step 5 classifier once more. `form` means continue to step 7. If it now
+prints `closed`, `captcha`, or `botwall`, use that park branch. If it prints
+`auth`, apply the step 5 exception: no `password` field among the extracted
+fields and only header-level sign-in text means continue to step 7; a `password`
+field means a real login wall and parks. If it still prints `unknown`, park with
+the same no-form reason.
+
+### 7. Answer
+
+```bash
+node scripts/cli.mjs answers --app "$APP_ID" \
+  --fields "$RUN/fields-page-1.json" --job "$RUN/job.json"
+```
+
+Expected: an array with one entry per field:
+
+```json
+[
+  { "id": "ja1", "value": "Arno", "source": "profile", "needsUser": false },
+  { "id": "ja2", "value": "Yes", "source": "profile", "needsUser": false },
+  { "id": "ja3", "value": null, "source": "profile", "needsUser": true }
+]
+```
+
+`source` is `saved`, `profile`, or `default`. `needsUser: true` means a required
+field the deterministic rules could not answer.
+
+If the command exits 1 with `profile not found; run setup --import first`, stop
+the batch and run `setup`.
+
+Check for AI-bait and open-ended fields:
+
+```bash
+node --input-type=module -e '
+import fs from "node:fs";
+import { isAiBait, isOpenEnded } from "./scripts/answers.mjs";
+const fields = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const aiBait = fields.filter((f) => isAiBait(f.label)).map((f) => ({ id: f.id, label: f.label, required: Boolean(f.required) }));
+const openEnded = fields.filter((f) => isOpenEnded(f)).map((f) => f.id);
+process.stdout.write(JSON.stringify({ aiBait, openEnded }, null, 2) + "\n");
+' "$RUN/fields-page-1.json"
+```
+
+- Any `aiBait` field: park immediately, even if optional:
+  `AI-bait field "<label>"; requires the operator`.
+- For every `needsUser: true` field and every open-ended field with no value,
+  apply `references/answer-policy.md`. Claude may add an answer only when the
+  profile or resume supports every fact in it. Otherwise park:
+  `no truthful answer for required field "<label>"`.
+- Optional fields with no truthful answer stay unresolved; omit them from the
+  fill map.
+- Referral-source fields use `profile.answers["how did you hear about us"]` when
+  it exactly matches an option; otherwise park if required, omit if optional.
+- Do not answer EEO, demographic, disability, veteran, or criminal-history
+  questions from inference. Use the stored EEO value or the decline option.
+
+Write the final values for this page to `$RUN/answers-page-1.json` as one JSON
+object keyed by field id:
+
+```json
+{
+  "ja1": "Arno",
+  "ja2": "Yes",
+  "ja4": "I build production LLM systems and have shipped evals for them."
+}
+```
+
+Textareas may hold multi-line strings. Radio/checkbox group values are the exact
+option text, or an array of exact option texts for a multi-select checkbox
+group.
+
+### 8. Fill
+
+Pass the answers as a prelude and then the entire fill script. The final
+expression of `fill.js` reads `globalThis.__jobapplyAnswers`:
+
+```text
+mcp__claude-chrome__javascript_tool:
+  action: "javascript_exec"
+  tabId: <TAB_ID>
+  text: |
+    globalThis.__jobapplyAnswers = <contents of $RUN/answers-page-1.json, minified onto one line>;
+    <entire contents of skill/scripts/fill.js, verbatim>
+```
+
+The completion value is an array:
+
+```json
+[
+  { "id": "ja1", "ok": true },
+  { "id": "ja2", "ok": false, "error": "No option matching \"Yes\"" }
+]
+```
+
+Branch on the results:
+
+- `ok: true` for every id: continue.
+- `error` contains `Unsupported control`: park with
+  `unsupported control for "<field label>"; fill it by hand or add a mapping`.
+  Do not try to force a role combobox with keystrokes.
+- `Control not found`: the page may have re-rendered. Re-run `extract.js` once,
+  rebuild the answers for the new ids, and fill once more. If it still fails,
+  park with the field label.
+- `No option matching`: the answer does not match an option verbatim. Park
+  rather than guessing the closest option.
+
+Never type into a control that `extract.js` did not return. That is how
+honeypots stay empty.
+
+### 9. Upload the resume
+
+Find the file input:
+
+```text
+mcp__claude-chrome__find: { "query": "resume or CV file upload input", "tabId": <TAB_ID> }
+```
+
+Upload the PDF from the render step (absolute path under `artifacts/`):
+
+```text
+mcp__claude-chrome__file_upload:
+  paths: ["/absolute/jobapply/artifacts/<APP_ID>/resume.pdf"]
+  ref: "<ref from find>"
+  tabId: <TAB_ID>
+```
+
+If there is no file input and the form requires a resume, park with
+`resume upload required but no file input found`. If the resume is optional,
+continue.
+
+Only upload files under the repository's `artifacts/` directory. `file_upload`
+rejects paths outside the project and outside `CCB_UPLOAD_ROOTS`.
+
+If the form requires a cover letter, generate it honestly from the job
+description and the tailored resume, write the body to `$RUN/cover.txt`, and
+render it with:
+
+```bash
+node --input-type=module -e '
+import fs from "node:fs";
+import { renderTextPdf } from "./scripts/render.mjs";
+const title = process.argv[1];
+const body = fs.readFileSync(process.argv[2], "utf8");
+const out = process.argv[3];
+process.stdout.write((await renderTextPdf(title, body, out)) + "\n");
+' "Cover Letter — <company>" "$RUN/cover.txt" "$RUN/cover.pdf"
+```
+
+Upload `cover.pdf` the same way. If a cover letter is required and no truthful
+one can be written from the profile and resume, park.
+
+### 10. Multi-page forms
+
+After filling and uploading the current page, look for a forward control:
+
+```text
+mcp__claude-chrome__find: { "query": "Next, Continue, or Save and continue button", "tabId": <TAB_ID> }
+```
+
+If a Next/Continue button exists and no Submit button is present:
+
+```text
+mcp__claude-chrome__computer: { "action": "left_click", "ref": "<ref>", "tabId": <TAB_ID> }
+mcp__claude-chrome__computer: { "action": "wait", "duration": 2, "tabId": <TAB_ID> }
+```
+
+After the click, first check for the ATS-specific Submit control. A review page
+often has no fields, only a summary and Submit. If Submit is present, skip to
+step 12. Otherwise repeat steps 5 through 9 for the new page, with page numbers
+in the artifact names (`fields-page-2.json`, `answers-page-2.json`, ...). Carry
+the same answers forward; labels that repeat are answered the same way.
+
+Stop when a Submit control is present. If you have clicked Next eight times and
+still have no Submit control, park:
+
+```bash
+node scripts/cli.mjs record --app "$APP_ID" --status PARKED \
+  --parked-reason "form exceeded 8 pages without reaching submit; inspect manually"
+```
+
+In a dry run, stop here after the final page is filled and uploaded. Do not
+click Submit.
+
+### 11. Verification code or link (only if the page asks)
+
+If the ATS asks for an email verification code or link before submission:
+
+```bash
+node scripts/cli.mjs mail --since "<ISO timestamp of the code request>" \
+  --hints "<company>,<ats>"
+```
+
+Possible stdout:
+
+```json
+{ "code": "482913", "subject": "Your application verification code" }
+```
+
+```json
+{ "link": "https://.../verify?t=..." }
+```
+
+```json
+null
+```
+
+Enter the code, or navigate to the link and continue. `null` means the helper
+timed out (about 120 seconds): park with
+`verification code did not arrive within 120s; check the jobs mailbox and rerun`.
+If the command exits 1 because `IMAP_HOST`, `IMAP_USER`, or `IMAP_PASS` is
+missing, park with
+`jobs mailbox is not configured; set IMAP_HOST, IMAP_USER, IMAP_PASS and rerun`.
+Never create an employer account to get past a code.
+
+### 12. Submit
+
+Re-classify the current page first. Write `$RUN/page-submit.json` with the
+current `text`, `url`, `requestedUrl`, and `hasFormFields: true`, then run the
+step 5 classifier command against that file. A visible captcha or bot wall parks
+before any click.
+
+Find the ATS-specific submit control using the exact text in the matching
+`references/ats-*.md` file:
+
+```text
+mcp__claude-chrome__find: { "query": "<submit selector text>", "tabId": <TAB_ID> }
+```
+
+Write `$RUN/submit-clicked.json` with `{ "clickedAt": "<ISO timestamp>" }`
+before clicking. Then click once:
+
+```text
+mcp__claude-chrome__computer: { "action": "left_click", "ref": "<ref>", "tabId": <TAB_ID> }
+```
+
+One click. Do not double-click, and do not click Submit again after a timeout or
+an ambiguous result.
+
+Wait 60 seconds for the confirmation:
+
+```text
+mcp__claude-chrome__computer: { "action": "wait", "duration": 10, "tabId": <TAB_ID> }
+```
+
+Repeat that wait six times (6 × 10s = 60s).
+
+Then read the page and write `$RUN/submission.json`:
+
+```json
+{
+  "pageText": "<visible text after submit>",
+  "url": "<current URL>",
+  "emailSubject": null,
+  "visibleErrors": ["<exact visible validation error>", "..."]
+}
+```
+
+`visibleErrors` is only for errors the page actually shows (for example "This
+field is required", "Please enter a valid email", "Something went wrong").
+Do not put suspected problems there.
+
+```bash
+node --input-type=module -e '
+import fs from "node:fs";
+import { classifySubmission } from "./scripts/classify.mjs";
+const input = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+process.stdout.write(classifySubmission(input) + "\n");
+' "$RUN/submission.json"
+```
+
+It prints `confirmed`, `unconfirmed`, or `errors`.
+
+#### `confirmed`
+
+Record the send with the exact confirmation text:
+
+```bash
+node scripts/cli.mjs record --app "$APP_ID" --status SENT \
+  --confirmation "<exact confirmation text>"
+```
+
+Expected: `{"ok":true,"app":{...}}`. Continue to the next job.
+
+#### `errors`
+
+The form rejected the submission; it was not accepted. Make one repair pass:
+
+1. Re-run `extract.js` on the current page.
+2. Fix only the fields named by the visible errors, truthfully, using
+   `references/answer-policy.md`.
+3. Fill and upload again if needed.
+4. Update `$RUN/submit-clicked.json` with the new timestamp, click Submit one
+   more time, and wait 60 seconds.
+5. Classify again.
+
+If the second result is `confirmed`, record `SENT`. If it is `errors`, record:
+
+```bash
+node scripts/cli.mjs record --app "$APP_ID" --status FAILED \
+  --parked-reason "form rejected the submission twice: <visible errors>"
+```
+
+If the second result is `unconfirmed`, the second click may have gone through;
+record `SENT_UNCONFIRMED` with the same reason as below and do not submit again.
+
+Do not attempt a third submit.
+
+#### `unconfirmed`
+
+No positive confirmation and no visible error. The submission may or may not
+have gone through. Record:
+
+```bash
+node scripts/cli.mjs record --app "$APP_ID" --status SENT_UNCONFIRMED \
+  --parked-reason "no confirmation after 60s; do not resubmit; confirm by email"
+```
+
+Never click Submit again for this application. Tell the user to check the jobs
+mailbox and the ATS dashboard; if they find a confirmation, record
+`--status SENT --confirmation "<text>"`. If they find no application, they
+decide whether it may be retried as a new run.
+
+### 13. Report the job
+
+One line per job:
+
+```text
+<company> — <title>: <SENT|SENT_UNCONFIRMED|FAILED|PARKED|SKIPPED> — <confirmation or reason>
+```
+
+## Consent and the first live batch
+
+The first live batch (`trust_after_first_live` is not `"true"`) is a two-pass
+batch:
+
+1. **Fill-only pass.** For every selected job, run steps 1 through 10 and stop
+   before Submit. Keep the tailored resume, answers, and unresolved-field list.
+2. **Digest.** Show one digest for the whole batch:
+   - per job: company, title, URL;
+   - the resume diff from `tailor-check.json` (`added` and `removed` lines);
+   - every answer with its source (`saved`, `profile`, `default`, `claude`);
+   - every unresolved field and every field that will be left blank;
+   - any parked job with its reason.
+3. **One confirmation.** Ask once: "Go live on these N applications?" Do not
+   submit anything on a maybe. Only an explicit yes authorizes Submit.
+4. **Live pass.** Re-drive each form from step 4, reuse the stored tailored
+   resumes and answers, click Submit once per job, and record outcomes.
+5. Store the trust flag:
+
+   ```bash
+   node scripts/cli.mjs settings set trust_after_first_live true
+   ```
+
+Later batches check the flag and, when it is `"true"`, submit after the single
+batch confirmation without a per-job digest. The flag never authorizes applying
+to jobs the user did not select, and it never authorizes a retry after an
+ambiguous submit.
+
+## Dry-run report
+
+A dry run writes `$RUN/dry-run.json`:
+
+```json
+{
+  "app": "<APP_ID>",
+  "company": "<company>",
+  "title": "<title>",
+  "canonicalUrl": "<url>",
+  "pages": 2,
+  "resume": "/absolute/jobapply/artifacts/<APP_ID>/resume.pdf",
+  "answers": [{ "label": "...", "value": "...", "source": "..." }],
+  "unresolved": ["<label>", "..."],
+  "parked": null
+}
+```
+
+The row stays `QUEUED`. Never record a dry run as `SENT`.
+
+## Statuses written by the run loop
+
+| Status | Meaning |
+|---|---|
+| `QUEUED` | Waiting, or a dry run finished. Eligible for the next run. |
+| `SENDING` | Optional: set after preflight and before browser work if the batch is long. |
+| `SENT` | Confirmation page, URL, or email matched. `confirmation` holds the text. |
+| `SENT_UNCONFIRMED` | Submit was clicked, no confirmation within 60s. Never resubmit. |
+| `PARKED` | Needs the user; `parkedReason` says exactly what. |
+| `FAILED` | Rejected twice by visible form errors, or a hard browser failure. |
+| `SKIPPED` | Duplicate or unsupported ATS; no browser work was done. |
+
+`node scripts/cli.mjs status` counts these. `node scripts/cli.mjs parked` lists
+every row whose `parkedReason` is non-empty, including `SENT_UNCONFIRMED` and
+`FAILED` rows recorded with a reason.
