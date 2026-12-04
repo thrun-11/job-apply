@@ -75,6 +75,22 @@ test('grouped radios match option text as well as value', () => {
   assert.equal(dom.window.document.querySelector('[value=y]').checked, true);
 });
 
+test('numeric answers pick the recorded option index before yes/no synonyms', () => {
+  const html = [
+    '<label><input type="radio" name="r" value="y" data-jobapply-group="r1" data-jobapply-idx="0"> Yes</label>',
+    '<label><input type="radio" name="r" value="n" data-jobapply-group="r1" data-jobapply-idx="1"> No</label>',
+  ].join('');
+
+  // "1" is read as "Yes" by jaFillYesNoKind, but the idx-1 radio is No.
+  const one = fill(html, { r1: '1' }).dom.window.document;
+  assert.equal(one.querySelector('[value=n]').checked, true);
+  assert.equal(one.querySelector('[value=y]').checked, false);
+
+  const zero = fill(html, { r1: '0' }).dom.window.document;
+  assert.equal(zero.querySelector('[value=y]').checked, true);
+  assert.equal(zero.querySelector('[value=n]').checked, false);
+});
+
 test('grouped checkboxes accept an array of option texts', () => {
   const { dom, results } = fill([
     '<label><input type="checkbox" value="py" data-jobapply-group="g1" data-jobapply-idx="0"> Python</label>',

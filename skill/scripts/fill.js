@@ -177,9 +177,9 @@ function jaFillMatchesExact(el, wanted) {
   return false;
 }
 
-function jaFillMatches(el, wanted) {
-  // Exact value/label first, then yes/no synonyms ("Yes" matches value "y").
-  if (jaFillMatchesExact(el, wanted)) return true;
+function jaFillMatchesSynonym(el, wanted) {
+  // Yes/no synonyms only ("Yes" matches value "y"). Exact value/label matches
+  // are handled separately so they always win.
   const wantKind = jaFillYesNoKind(wanted);
   if (!wantKind) return false;
   return jaFillYesNoKind(el.getAttribute && el.getAttribute('value')) === wantKind ||
@@ -248,18 +248,29 @@ function jaFillFindGroup(doc, id) {
 }
 
 function jaFillFindMember(members, wanted) {
+  const want = jaFillNormalize(wanted);
+  if (!want) return null;
+
+  // 1. Exact value/label always wins, so options literally valued "0"/"1"
+  // are never hijacked by the yes/no synonyms below.
   for (let i = 0; i < members.length; i++) {
-    if (jaFillMatches(members[i], wanted)) return members[i];
+    if (jaFillMatchesExact(members[i], want)) return members[i];
   }
 
-  // A caller may address an option by its recorded position.
-  const want = jaFillNormalize(wanted);
+  // 2. A caller may address an option by its recorded position. This runs
+  // before the yes/no pass because jaFillYesNoKind reads "0"/"1" as No/Yes;
+  // otherwise index addresses would select the opposite option.
   if (/^\d+$/.test(want)) {
     const index = Number(want);
     for (let i = 0; i < members.length; i++) {
       const idx = Number(members[i].getAttribute('data-jobapply-idx'));
       if (Number.isFinite(idx) && idx === index) return members[i];
     }
+  }
+
+  // 3. Yes/no synonyms ("Yes" matches value "y").
+  for (let i = 0; i < members.length; i++) {
+    if (jaFillMatchesSynonym(members[i], want)) return members[i];
   }
   return null;
 }
