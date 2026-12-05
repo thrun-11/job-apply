@@ -2,8 +2,9 @@
 
 A personal Claude Code skill that applies to jobs picked from Tsenta using your
 real Chrome. It answers each application form from your profile, tailors the
-resume honestly, fills the form, and records what happened. Dry-run is the
-default; nothing is submitted until you pass `--live`.
+resume honestly, fills the form, and records what happened — including boards
+that require an employer account. Dry-run is the default; nothing is submitted
+until you pass `--live`.
 
 There is no Playwright, Puppeteer, headless browser, or background daemon. The
 browser is the `claude-chrome` MCP driving your Chrome, and the session must stay
@@ -17,6 +18,7 @@ open while the queue runs.
 - The Tsenta MCP connected for `get-resume-profile`, `get-job-recommendations`,
   and `get-job-details`.
 - A mailbox dedicated to job applications, reachable over IMAP.
+- A shared employer-account password in the macOS Keychain (see below).
 
 ## Install
 
@@ -77,6 +79,11 @@ Add these hosts to the operator's local `claude-chrome` allowlist:
 - `jobs.lever.co`
 - `jobs.ashbyhq.com`
 
+The driver is generic, so any board can be added: `*.myworkdayjobs.com`,
+`*.myworkdaysite.com`, `*.successfactors.eu`, `career*.sapsf.*`,
+`jobs.smartrecruiters.com`, `*.keka.com`, `*.zohorecruit.*`,
+`*.recruitee.com`, `*.icims.com`, `*.taleo.net`.
+
 Also add the employer's own domain when a posting embeds the application form on
 a custom domain or redirects there. An unallowlisted host parks the application
 with the exact host name; allow it and rerun the job. Never work around the
@@ -84,6 +91,21 @@ allowlist.
 
 A dedicated Chrome profile is recommended so a run does not collide with normal
 browsing.
+
+## Employer accounts
+
+Boards that require an account are driven, not parked. One shared password is
+stored in the macOS Keychain under service `jobapply-employer`:
+
+```bash
+node scripts/cli.mjs account set-password   # reads the password from stdin
+node scripts/cli.mjs account status
+```
+
+New accounts are capped at 5 per UTC day and every host is recorded; a host that
+already exists is signed into, never registered twice. Captchas, bot walls,
+phone/SMS verification and social-only sign-in still park. The password is never
+written to the profile, the repository or an artifact.
 
 ## Mailbox environment variables
 
@@ -110,18 +132,18 @@ logs credentials.
 2. Run `node scripts/cli.mjs setup --import profile.json` with a complete profile.
 3. Put the five `IMAP_*` variables in `~/.jobapply/env.sh` and confirm the mailbox signs in.
 4. Add the allowlist hosts above to `claude-chrome` and connect the browser.
-5. Pick one real Greenhouse or Lever job from Tsenta, fetch its details, and add
-   it to the queue:
+5. Store the shared employer password: `node scripts/cli.mjs account set-password`.
+6. Pick one real job from Tsenta, fetch its details, and add it to the queue:
 
    ```bash
    node scripts/cli.mjs queue add --file jobs.json
    node scripts/cli.mjs preflight <appId>
    ```
 
-6. In Claude Code, ask it to run the queue for that one job. The run loop is
+7. In Claude Code, ask it to run the queue for that one job. The run loop is
    dry-run by default: it tailors the resume, fills the form, and screenshots the
    result without submitting.
-7. Review the answers, sources, and any parked fields. Fix the profile or answer
+8. Review the answers, sources, and any parked fields. Fix the profile or answer
    library, then rerun. Only pass `--live` once the dry run is correct.
 
 `node scripts/cli.mjs status` counts applications by status, and

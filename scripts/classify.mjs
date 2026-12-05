@@ -159,6 +159,68 @@ function urlPath(url) {
   }
 }
 
+/** Text that offers account creation rather than sign-in. */
+const CREATE_ACCOUNT_PATTERN =
+  /\b(?:create (?:an? )?(?:account|profile)|register|sign[ -]?up|new (?:user|candidate) (?:account|registration)|don'?t have an account|need an account)\b/i;
+
+/** Email-verification prompts shown after an account form. */
+const VERIFY_EMAIL_PATTERN =
+  /\b(?:verify your (?:email|account)|verification code|we (?:sent|emailed) (?:you )?(?:a |an )?(?:code|link|email)|check your (?:email|inbox)|enter the (?:code|verification code)|one[- ]time (?:code|password)|confirm your email)\b/i;
+
+/** Phone/SMS verification cannot be completed by this skill. */
+const PHONE_VERIFY_PATTERN =
+  /\b(?:verify your (?:phone|mobile)|sms code|text message code|phone verification|one[- ]time (?:code|password) sent (?:to|via) (?:your )?(?:phone|mobile))\b/i;
+
+/** Social sign-in is not something the skill can drive. */
+const SSO_PATTERN =
+  /\b(?:continue with (?:google|linkedin|microsoft|apple)|sign in with (?:google|linkedin|microsoft|apple))\b/i;
+
+/** True when a field looks like a password control. */
+function isPasswordField(field) {
+  const kind = String(field?.kind ?? '').toLowerCase();
+  const label = String(field?.label ?? '').toLowerCase();
+  return kind === 'password' || /\bpassword\b/.test(label);
+}
+
+/**
+ * Classify an account-related page from its visible text and extracted fields.
+ *
+ * Returns one of:
+ * - `create_account` — a password control on a page that advertises sign-up or
+ *   asks for the password twice.
+ * - `login` — a password control on a page that does not advertise sign-up.
+ * - `verify_email` — an email-code/link prompt with no password control.
+ * - `phone_verify` — SMS/phone verification, which parks.
+ * - `sso_only` — social sign-in with no usable form, which parks.
+ * - `null` — not an account step.
+ *
+ * `phone_verify` wins over the others: an SMS step cannot be completed by the
+ * mailbox helper, so pretending it is a form would only loop.
+ *
+ * @param {{ text?: string, fields?: Array<{kind?: string, label?: string}> }} input
+ * @returns {'create_account'|'login'|'verify_email'|'phone_verify'|'sso_only'|null}
+ */
+export function classifyAccountStep({ text = '', fields = [] } = {}) {
+  const body = String(text ?? '');
+  const list = Array.isArray(fields) ? fields : [];
+  const passwords = list.filter(isPasswordField);
+  const hasPassword = passwords.length > 0;
+  const hasConfirmPassword = passwords.length > 1 || /\bconfirm (?:your )?password\b/i.test(body);
+
+  if (PHONE_VERIFY_PATTERN.test(body)) return 'phone_verify';
+
+  if (hasPassword) {
+    if (hasConfirmPassword || CREATE_ACCOUNT_PATTERN.test(body)) return 'create_account';
+    return 'login';
+  }
+
+  if (VERIFY_EMAIL_PATTERN.test(body)) return 'verify_email';
+
+  if (SSO_PATTERN.test(body) && list.length === 0) return 'sso_only';
+
+  return null;
+}
+
 /**
  * Classify whether a submit actually went through.
  *

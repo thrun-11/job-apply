@@ -1,7 +1,10 @@
 // scripts/ats.mjs — detect which application system a job URL belongs to.
 // Pure URL logic: no database, no filesystem, no network.
 
-/** ATSes the skill can actually drive (Phase 1). */
+/**
+ * ATSes with a bespoke note file. Other boards are driven by the generic loop
+ * in flow.mjs; this list is no longer a gate.
+ */
 export const SUPPORTED_ATS = ['greenhouse', 'lever', 'ashby'];
 
 /**

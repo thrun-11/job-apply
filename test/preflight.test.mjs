@@ -29,11 +29,11 @@ function queued(db, overrides = {}) {
   });
 }
 
-test('rejects unsupported ATS and duplicates', () => {
+test('accepts any ATS and still rejects duplicates', () => {
   const db = openDb(':memory:');
-  const app = addApplication(db, { tsentaJobId:'j1', url:'u', canonicalUrl:'https://jobs.lever.co/acme/1', company:'Acme', title:'AI Engineer', location:'X', ats:'workday' });
-  assert.equal(preflight({ app, db, profile: profile(), caps: caps(), now: new Date() }).code, 'UNSUPPORTED_ATS');
-  const dup = addApplication(db, { tsentaJobId:'j2', url:'u', canonicalUrl:'https://jobs.lever.co/acme/1', company:'Acme', title:'AI Engineer', location:'X', ats:'lever' });
+  const app = addApplication(db, { tsentaJobId:'j1', url:'u', canonicalUrl:'https://acme.wd1.myworkdayjobs.com/1', company:'Acme', title:'AI Engineer', location:'X', ats:'workday' });
+  assert.deepEqual(preflight({ app, db, profile: profile(), caps: caps(), now: new Date() }), { ok: true });
+  const dup = addApplication(db, { tsentaJobId:'j2', url:'u', canonicalUrl:'https://acme.wd1.myworkdayjobs.com/1', company:'Acme', title:'AI Engineer', location:'X', ats:'lever' });
   assert.equal(preflight({ app: dup, db, profile: profile(), caps: caps(), now: new Date() }).code, 'ALREADY_APPLIED');
 });
 

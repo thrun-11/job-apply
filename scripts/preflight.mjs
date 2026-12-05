@@ -8,7 +8,6 @@ import {
   countsAgainstCap,
   utcDay,
 } from './queue.mjs';
-import { SUPPORTED_ATS } from './ats.mjs';
 
 /** Statuses where a submit click may already have happened. */
 const RESUBMITTABLE_STATUSES = new Set(['QUEUED', 'SENDING']);
@@ -28,11 +27,11 @@ function selfCount(stored, today) {
 /**
  * Decide whether an application may proceed to browser work.
  *
- * Order: submit marker -> profile validation -> supported ATS -> duplicate ->
- * daily cap -> company cap. Returns `{ok: true}` or
- * `{ok: false, code, message}` where code is one of SUBMIT_UNCONFIRMED |
- * UNSUPPORTED_ATS | ALREADY_APPLIED | DAILY_CAP | COMPANY_CAP |
- * MISSING_PROFILE.
+ * Order: submit marker -> profile validation -> duplicate -> daily cap ->
+ * company cap. Returns `{ok: true}` or `{ok: false, code, message}` where code
+ * is one of SUBMIT_UNCONFIRMED | ALREADY_APPLIED | DAILY_CAP | COMPANY_CAP |
+ * MISSING_PROFILE. The ATS is deliberately not gated: the generic driver in
+ * flow.mjs handles any board, including ones that need an account.
  */
 export function preflight({ app, db, profile, caps = {}, now = new Date() } = {}) {
   const dailyCap = caps.daily ?? 10;
@@ -56,15 +55,6 @@ export function preflight({ app, db, profile, caps = {}, now = new Date() } = {}
       ok: false,
       code: 'MISSING_PROFILE',
       message: `profile is incomplete: ${errors.join('; ')}`,
-    };
-  }
-
-  const ats = normalize(app?.ats);
-  if (!SUPPORTED_ATS.includes(ats)) {
-    return {
-      ok: false,
-      code: 'UNSUPPORTED_ATS',
-      message: `ATS "${app?.ats ?? 'unknown'}" is not supported; supported: ${SUPPORTED_ATS.join(', ')}`,
     };
   }
 

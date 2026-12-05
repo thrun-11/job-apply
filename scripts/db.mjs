@@ -102,6 +102,9 @@ export function migrate(db) {
   db.exec(SCHEMA);
   ensureColumn(db, 'applications', 'sent_at', 'TEXT');
   ensureColumn(db, 'applications', 'submit_clicked', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'accounts', 'status', "TEXT NOT NULL DEFAULT 'unknown'");
+  ensureColumn(db, 'accounts', 'created_at', 'TEXT');
+  ensureColumn(db, 'accounts', 'last_used_at', 'TEXT');
 }
 
 function now() {
@@ -260,6 +263,73 @@ export function logRun(db, { appId, step, detail, screenshotPath } = {}) {
     screenshotPath ?? null,
     now(),
   );
+}
+
+/** Fetch one employer account by host, or undefined. */
+export function getAccount(db, host) {
+  const row = db.prepare('SELECT * FROM accounts WHERE host = ?').get(host);
+  if (!row) return undefined;
+  return {
+    host: row.host,
+    email: row.email,
+    status: row.status ?? 'unknown',
+    note: row.note,
+    createdAt: row.created_at ?? row.updated_at,
+    lastUsedAt: row.last_used_at ?? null,
+    updatedAt: row.updated_at,
+  };
+}
+
+/** Insert or update an employer account record and return it. */
+export function recordAccount(db, { host, email = null, status = 'created', note = null } = {}) {
+  const at = now();
+  db.prepare(
+    `INSERT INTO accounts (host, email, status, note, created_at, last_used_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (host) DO UPDATE SET
+       email = excluded.email,
+       status = excluded.status,
+       note = COALESCE(excluded.note, accounts.note),
+       last_used_at = excluded.last_used_at,
+       updated_at = excluded.updated_at`,
+  ).run(host, email, status, note, at, at, at);
+  return getAccount(db, host);
+}
+
+/** Mark an account as just used, without changing its creation time. */
+export function touchAccount(db, host) {
+  const at = now();
+  db.prepare('UPDATE accounts SET last_used_at = ?, updated_at = ? WHERE host = ?').run(at, at, host);
+  return getAccount(db, host);
+}
+
+/** List every employer account, newest first. */
+export function listAccounts(db) {
+  return db
+    .prepare('SELECT * FROM accounts ORDER BY updated_at DESC, host ASC')
+    .all()
+    .map((row) => ({
+      host: row.host,
+      email: row.email,
+      status: row.status ?? 'unknown',
+      note: row.note,
+      createdAt: row.created_at ?? row.updated_at,
+      lastUsedAt: row.last_used_at ?? null,
+      updatedAt: row.updated_at,
+    }));
+}
+
+/** Delete an employer-account record; returns the number removed. */
+export function deleteAccount(db, host) {
+  return db.prepare('DELETE FROM accounts WHERE host = ?').run(host).changes;
+}
+
+/** Count accounts this skill created (not merely reused) on a UTC day. */
+export function countAccountsCreatedToday(db, { now: at = new Date() } = {}) {
+  const day = new Date(at).toISOString().slice(0, 10);
+  return db
+    .prepare("SELECT COUNT(*) AS count FROM accounts WHERE status = 'created' AND substr(created_at, 1, 10) = ?")
+    .get(day).count;
 }
 
 /** Read a setting, returning `fallback` when unset. */

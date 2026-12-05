@@ -17,6 +17,9 @@ import {
   logRun,
   getSetting,
   setSetting,
+  listAccounts,
+  countAccountsCreatedToday,
+  deleteAccount,
 } from './db.mjs';
 import { loadProfile, saveProfile, validateProfile, defaultProfilePath } from './profile.mjs';
 import { enqueueApplication, listByStatus, findAppliedMatch } from './queue.mjs';
@@ -24,6 +27,15 @@ import { preflight } from './preflight.mjs';
 import { answerFields, normalizeQuestion } from './answers.mjs';
 import { resumeHtml, renderPdf } from './render.mjs';
 import { fetchVerification, createImapClient } from './mail.mjs';
+import {
+  KEYCHAIN_SERVICE,
+  MAX_ACCOUNTS_PER_DAY,
+  accountHost,
+  hasSharedPassword,
+  storeSharedPassword,
+} from './account.mjs';
+import { recordAccount } from './db.mjs';
+import { decideNextStep } from './flow.mjs';
 
 const DEFAULT_CAPS = Object.freeze({ daily: 10, perCompany: 2 });
 
@@ -445,6 +457,104 @@ function settingsCommand(args) {
   throw new Error('usage: node scripts/cli.mjs settings set <key> <value> | settings get <key>');
 }
 
+/** Read all of stdin, trimming one trailing newline. */
+function readStdin() {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      data += chunk;
+    });
+    process.stdin.on('end', () => resolve(data.replace(/\r?\n$/, '')));
+    process.stdin.on('error', reject);
+  });
+}
+
+async function accountCommand(args) {
+  const { positionals, flags } = parseArgs(args);
+  ensureFlags(flags, ['status', 'email']);
+  const sub = positionals.shift();
+
+  const profilePath = defaultProfilePath();
+  const profile = fs.existsSync(profilePath) ? loadProfile(profilePath) : {};
+  const email = profile?.personal?.email ?? '';
+
+  if (sub === 'set-password') {
+    noPositionals(positionals);
+    if (!email) throw new Error('profile email is missing; run setup first');
+    const password = await readStdin();
+    return storeSharedPassword({ email, password });
+  }
+
+  if (sub === 'status') {
+    noPositionals(positionals);
+    return {
+      email: email || null,
+      configured: email ? hasSharedPassword({ email }) : false,
+      service: KEYCHAIN_SERVICE,
+      autoCreate: getSetting(getDb(), 'auto_create_accounts', 'true') !== 'false',
+      maxPerDay: MAX_ACCOUNTS_PER_DAY,
+      createdToday: countAccountsCreatedToday(getDb()),
+    };
+  }
+
+  if (sub === 'list') {
+    noPositionals(positionals);
+    return listAccounts(getDb());
+  }
+
+  if (sub === 'record') {
+    const host = positionals[0];
+    if (!host) throw new Error('usage: node scripts/cli.mjs account record <host> [--status created|existing] [--email <address>]');
+    if (positionals.length > 1) throw new Error(`unexpected argument: ${positionals[1]}`);
+    const status = flags.status ?? 'created';
+    if (!['created', 'existing'].includes(status)) {
+      throw new Error(`invalid account status: ${status}; expected created or existing`);
+    }
+    return recordAccount(getDb(), {
+      host,
+      email: flags.email ?? email ?? null,
+      status,
+    });
+  }
+
+  if (sub === 'forget') {
+    const host = positionals[0];
+    if (!host) throw new Error('usage: node scripts/cli.mjs account forget <host>');
+    if (positionals.length > 1) throw new Error(`unexpected argument: ${positionals[1]}`);
+    return { removed: deleteAccount(getDb(), host) };
+  }
+
+  throw new Error(
+    'usage: node scripts/cli.mjs account set-password (reads stdin) | account status | account list | account forget <host>',
+  );
+}
+
+function flowCommand(args) {
+  const { positionals, flags } = parseArgs(args, ['account-exists']);
+  ensureFlags(flags, ['page', 'fields', 'account-exists', 'host']);
+  const sub = positionals.shift();
+  if (sub !== 'classify') {
+    throw new Error('usage: node scripts/cli.mjs flow classify --page <page.json> [--fields <fields.json>] [--account-exists]');
+  }
+  noPositionals(positionals);
+  requireFlags(flags, 'page');
+
+  const page = readJson(flags.page, 'page file');
+  const fields = flags.fields ? readJson(flags.fields, 'fields file') : [];
+  if (!Array.isArray(fields)) throw new Error('fields file must contain a JSON array');
+
+  return decideNextStep({
+    pageText: page?.text ?? '',
+    url: page?.url ?? '',
+    requestedUrl: page?.requestedUrl ?? '',
+    fields,
+    fieldsKnown: Boolean(flags.fields),
+    accountExists: flags['account-exists'] === true,
+    host: flags.host ?? accountHost(page?.url ?? ''),
+  });
+}
+
 /** Route one command; returns the JSON value to print. */
 async function dispatch(argv) {
   const [command, ...args] = argv;
@@ -470,9 +580,13 @@ async function dispatch(argv) {
       return parkedCommand(args);
     case 'settings':
       return settingsCommand(args);
+    case 'account':
+      return accountCommand(args);
+    case 'flow':
+      return flowCommand(args);
     default:
       throw new Error(
-        `unknown command: ${command ?? '(missing)'}; usage: node scripts/cli.mjs <setup|queue|preflight|answers|render|mail|record|status|parked|settings> [args]`,
+        `unknown command: ${command ?? '(missing)'}; usage: node scripts/cli.mjs <setup|queue|preflight|answers|render|mail|record|status|parked|settings|account|flow> [args]`,
       );
   }
 }

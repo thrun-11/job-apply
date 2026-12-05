@@ -63,7 +63,6 @@ Branch exactly:
 |---|---|
 | `ok: true` | Continue to step 2. |
 | `ALREADY_APPLIED` | `node scripts/cli.mjs record --app "$APP_ID" --status SKIPPED`. Report the duplicate id from `message`; do not apply. |
-| `UNSUPPORTED_ATS` | `node scripts/cli.mjs record --app "$APP_ID" --status SKIPPED`. Report the ATS; do not open it. |
 | `DAILY_CAP` | Stop the batch. Leave this and all later rows `QUEUED`. Tell the user the cap is reached. |
 | `COMPANY_CAP` | Skip every row for this company and leave them `QUEUED`; continue with the next company. If every remaining row is that company, end the batch. |
 | `MISSING_PROFILE` | Stop the batch. Run `setup` (see `SKILL.md`), then rerun. |
@@ -196,30 +195,8 @@ bullets and re-render; never delete a credential to make it fit.
 
 ### 4. Open the posting
 
-Before navigating, confirm that `canonicalUrl` is a real ATS board URL:
-
-```bash
-node --input-type=module -e '
-import { detectAts, hostOf } from "./scripts/ats.mjs";
-const url = process.argv[1];
-const ats = detectAts(url);
-const host = hostOf(url);
-const atsHosts = ["greenhouse.io", "lever.co", "ashbyhq.com"];
-const onAts = atsHosts.some((domain) => host === domain || host.endsWith("." + domain));
-process.stdout.write(JSON.stringify({ ats, host, onAts }) + "\n");
-' "<canonicalUrl>"
-```
-
-If `onAts` is `false`, the form is still embedded on the employer's page (the
-queue stored the input URL because the iframe could not be resolved). Park now,
-naming the host and URL:
-
-```bash
-node scripts/cli.mjs record --app "$APP_ID" --status PARKED \
-  --parked-reason "embedded ATS form at <canonicalUrl> (host <host>) needs resolution; replace canonicalUrl with the ATS board URL"
-```
-
-Otherwise get a tab and navigate:
+Open `canonicalUrl` in a tab. Every board uses the same generic loop; the
+`references/ats-*.md` files are optional notes for Greenhouse, Lever and Ashby.
 
 ```text
 mcp__claude-chrome__tabs_context_mcp: { "createIfEmpty": true }
@@ -234,20 +211,13 @@ node scripts/cli.mjs record --app "$APP_ID" --status PARKED \
   --parked-reason "host <host> is not in the claude-chrome allowlist; allow it, then rerun this job"
 ```
 
-Then follow the matching `references/ats-*.md` **Open and extract** procedure
-for the page wait and the optional Apply click before step 5:
+Wait 2–3 seconds for client-rendered pages. If the page shows an `Apply`,
+`Apply for this job`, or `Start application` control instead of a form, click it
+once, wait 2 seconds, then continue. Do not extract from a landing page when an
+apply control leads to the form.
 
-- Greenhouse: wait 2 seconds. If the page shows `Apply` or `Apply for this job`
-  instead of the form, click it once and wait again.
-- Lever: wait 2 seconds. If the posting page is open instead of `/apply`, click
-  `Apply for this job` once and wait again.
-- Ashby: wait 3 seconds. If the page shows `Apply` instead of the form, click it
-  once and wait again.
-
-Do not extract from the posting page when an Apply control leads to the form.
-The extraction call itself stays in step 6. Never work around the allowlist.
-Never open an employer's embedded iframe as the top page; use the canonical ATS
-board URL.
+A board that redirects to its own login or registration page is handled by the
+account flow in step 5, not parked. The only host rule is the allowlist above.
 
 ### 5. Classify the landing page
 
@@ -269,50 +239,112 @@ page's controls are not known yet):
 }
 ```
 
-Run the classifier:
+Decide the page with the flow classifier:
 
 ```bash
-node --input-type=module -e '
-import fs from "node:fs";
-import { classifyPage } from "./scripts/classify.mjs";
-const input = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-process.stdout.write(classifyPage(input) + "\n");
-' "$RUN/page-1.json"
+node scripts/cli.mjs flow classify --page "$RUN/page-1.json"
 ```
 
-It prints exactly one of `closed`, `captcha`, `botwall`, `auth`, `form`,
-`unknown`. With `hasFormFields: false`, `form` cannot appear yet.
+On this first pass there are no extracted fields yet, so the classifier can only
+report walls and email-verification prompts. It prints one of:
 
-Two classifier false positives are common on real application pages:
+```json
+{ "action": "fill", "host": "boards.greenhouse.io" }
+{ "action": "login", "host": "...", "fallback": "create_account" }
+{ "action": "create_account", "host": "..." }
+{ "action": "verify_email", "host": "..." }
+{ "action": "park", "code": "CAPTCHA", "reason": "..." }
+```
 
-- The reCAPTCHA attribution footer ("This site is protected by reCAPTCHA and the
-  Google Privacy Policy and Terms of Service apply"). Remove that sentence from
-  `text` before classifying; it is a notice, not a challenge. Keep any real
-  challenge text such as "Verify you are human".
-- A header "Sign in" link on an otherwise open form. If the classifier returns
-  `auth` only because of that link, and step 6 extracts application fields with
-  no password field, continue as `form`. A password field, or a page with no
-  application fields, is a real login wall and parks.
-
-| Result | Action |
+| action | Action |
 |---|---|
-| `closed` | Park: `posting closed or no longer accepting applications at <current URL>`. |
-| `captcha` | Park: `captcha present at <current URL>; solve it in Chrome, then rerun this job`. |
-| `botwall` | Park: `bot wall at <host>; complete the check in Chrome, then rerun this job`. |
-| `auth` | Park unless the exception above applies: `sign-in required at <current URL>; sign in yourself (never create an employer account), then rerun this job`. |
-| `unknown` | Continue to step 6. A page with no challenge text may still be a form; step 6 settles it. |
-| `form` | Continue to step 6. |
+| `park` | Park with the exact `reason`; `code` names the cause (CAPTCHA, BOT_WALL, CLOSED, PHONE_VERIFICATION, SSO_ONLY, NO_FORM). |
+| `verify_email` | Run the verification flow below, then return to step 5. |
+| `login` | Run the account flow below. |
+| `create_account` | Run the account flow below. |
+| `fill` | Continue to step 7 (only possible once fields are known). |
+| `extract` | Continue to step 6: extract the fields, then re-classify. |
 
-Park command, with the reason text from the table:
+Without fields the classifier returns `extract`, not `fill` and not a park: the
+page may hold a form the text does not describe. Step 6 extracts the fields and
+re-runs the classifier with `--fields`; that is when `login`, `create_account`
+and `fill` become decidable, and when an empty extraction becomes `NO_FORM`.
+
+The reCAPTCHA attribution footer ("This site is protected by reCAPTCHA and the
+Google Privacy Policy and Terms of Service apply") is a notice, not a challenge.
+Remove that sentence from `text` before writing `page-1.json`. Keep any real
+challenge text such as "Verify you are human".
+
+A header "Sign in" link on an otherwise open form does not make the page a login
+wall: the account classifier keys on a password control, not on text. Step 6 is
+the authority once fields are known.
+
+Park command, with the reason text from the classifier:
 
 ```bash
 node scripts/cli.mjs record --app "$APP_ID" --status PARKED --parked-reason "<reason>"
 ```
 
-`unknown` continues to step 6: a page with no challenge text may still be a
-form, and extraction settles it. If extraction finds no fields, step 6 parks it
-with the no-form reason. `closed` is a park even though it cannot be fixed; the
-user decides whether to remove it.
+`closed` is a park even though it cannot be fixed; the user decides whether to
+remove it.
+
+### 5a. Account flow
+
+Run this only when the classifier returns `login`, `create_account`, or
+`verify_email`.
+
+**Login.** Read the recorded account for the host, then the shared password:
+
+```bash
+node scripts/cli.mjs account list
+security find-generic-password -a "<profile email>" -s jobapply-employer -w
+```
+
+Fill the email and password controls (use `extract.js`/`fill.js` exactly as in
+steps 6–8, with the password as the value), click the sign-in control once, wait
+3 seconds, and return to step 5. On success, record the host if it was not
+listed:
+
+```bash
+node scripts/cli.mjs account record <host> --status existing
+```
+
+If sign-in fails, the page shows an error, and the classifier's `fallback` is
+`create_account`, run the create flow once. Otherwise park with the visible
+error.
+
+**Create.** Check the daily cap first:
+
+```bash
+node scripts/cli.mjs account status
+```
+
+`configured` must be `true`. Fill first name, last name, the profile email, the
+shared password, and the confirmation field. Submit once. Never invent a
+password and never reuse a generated one: the shared Keychain password is the
+only one to use. If the board then asks for an email code, run the verification
+flow. Once the account exists:
+
+```bash
+node scripts/cli.mjs account record <host> --status created
+```
+
+An account marked `created` or `existing` for a host is never registered again.
+
+**Verify email.** Fetch the code or link:
+
+```bash
+node scripts/cli.mjs mail --since "<ISO timestamp of the request>" --hints "<host>,<company>"
+```
+
+Enter the code, or navigate to the link and continue. `null` means the helper
+timed out (about 120 seconds): park with
+`verification code did not arrive within 120s; check the jobs mailbox and rerun`.
+If the command exits 1 because the mailbox is unconfigured, park with
+`jobs mailbox is not configured; set IMAP_HOST, IMAP_USER, IMAP_PASS and rerun`.
+
+**Phone or social sign-in.** Park with the classifier's reason. The skill reads
+email only and drives ordinary forms only.
 
 ### 6. Extract fields
 
@@ -362,12 +394,17 @@ if the second extraction is still empty do you park with
 job`. Do not go hunting through other tabs or iframes.
 
 If the array is non-empty, rewrite `page-1.json` with `hasFormFields: true` and
-run the step 5 classifier once more. `form` means continue to step 7. If it now
-prints `closed`, `captcha`, or `botwall`, use that park branch. If it prints
-`auth`, apply the step 5 exception: no `password` field among the extracted
-fields and only header-level sign-in text means continue to step 7; a `password`
-field means a real login wall and parks. If it still prints `unknown`, park with
-the same no-form reason.
+re-run the classifier with the extracted fields:
+
+```bash
+node scripts/cli.mjs flow classify --page "$RUN/page-1.json" \
+  --fields "$RUN/fields-page-1.json" [--account-exists]
+```
+
+Pass `--account-exists` when `node scripts/cli.mjs account list` shows the host.
+A `fill` result means continue to step 7. `login`, `create_account` or
+`verify_email` means run step 5a. A `park` result uses its exact `reason`. If the
+array was empty after the retry below, park with the no-form reason.
 
 ### 7. Answer
 
@@ -685,7 +722,8 @@ timed out (about 120 seconds): park with
 If the command exits 1 because `IMAP_HOST`, `IMAP_USER`, or `IMAP_PASS` is
 missing, park with
 `jobs mailbox is not configured; set IMAP_HOST, IMAP_USER, IMAP_PASS and rerun`.
-Never create an employer account to get past a code.
+The same helper covers a code sent while creating an employer account: verify,
+then record the host with `account record <host> --status created`.
 
 ### 12. Submit
 
