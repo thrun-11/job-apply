@@ -105,6 +105,17 @@ test('parks walls that cannot be automated', () => {
   );
 });
 
+test('parks a captcha control even when the page text never says captcha', () => {
+  const decision = decideNextStep({
+    pageText: 'Apply for this job',
+    url: 'https://identixweb.keka.com/careers/applyjob/98602',
+    fields: [field('First Name'), field('Captcha', 'text')],
+    fieldsKnown: true,
+  });
+  assert.equal(decision.action, 'park');
+  assert.equal(decision.code, 'CAPTCHA');
+});
+
 test('parks a page with neither a form nor an account step once fields are known', () => {
   const decision = decideNextStep({
     pageText: 'Welcome',

@@ -59,6 +59,12 @@ export function decideNextStep({
     return park('CLOSED', `posting closed or no longer accepting applications at ${url}`);
   }
 
+  // A control labelled "captcha" is a challenge even when the visible text
+  // never uses the word — Keka renders a plain text input for it.
+  if (list.some((field) => /\bcaptcha\b/i.test(String(field?.label ?? '')))) {
+    return park('CAPTCHA', `captcha field on the form at ${url}; solve it in Chrome, then rerun this job`);
+  }
+
   const account = classifyAccountStep({ text: pageText, fields: list });
 
   if (account === 'phone_verify') {
