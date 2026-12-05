@@ -633,12 +633,40 @@ node scripts/cli.mjs record --app "$APP_ID" --status PARKED \
 Do not submit with an unverified upload.
 
 **Resume autofill rewrites fields.** Some boards (Lever does this) parse the
-uploaded resume and overwrite the form after the upload. Wait 3 seconds,
-re-extract, and compare every field with `$RUN/answers-page-N.json`. Re-apply
-any value the parser changed. Never keep an autofilled value that contradicts
-the profile: a country-only location (`IND`), a former employer in "Current
-company", or a typo the parser introduced. The profile is authoritative, not the
-parser.
+uploaded resume and overwrite the form after the upload. Wait 3 seconds, then
+read the values the board left in the page:
+
+```text
+mcp__claude-chrome__javascript_tool:
+  action: "javascript_exec"
+  tabId: <TAB_ID>
+  text: |
+    <entire contents of skill/scripts/values.js, verbatim>
+```
+
+Write the returned array to `$RUN/values-after-upload.json` and compare it with
+the answers that should be there:
+
+```bash
+node scripts/cli.mjs autofill check --fields "$RUN/fields-page-1.json" \
+  --answers "$RUN/answers-page-1.json" --values "$RUN/values-after-upload.json"
+```
+
+Expected:
+
+```json
+{ "ok": true, "checked": 15, "issues": [], "refill": {} }
+```
+
+If `ok` is false, re-apply every entry in `refill` (a `null` answer is cleared),
+re-read the values, and check once more. A location in `refill` must go through
+the autocomplete flow below, not a plain value setter. If the second check still
+fails, park with
+`autofill mismatch persisted after one repair: <issue labels>`.
+
+Never keep an autofilled value that contradicts the profile: a country-only
+location (`IND`), a former employer in "Current company", or a typo the parser
+introduced. The profile is authoritative, not the parser.
 
 **Location fields are autocompletes.** Lever and Workday location inputs keep a
 hidden selected id. Setting the text alone leaves that id stale, so the form

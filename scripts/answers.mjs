@@ -664,6 +664,18 @@ function applyRules(normalized, field, ctx) {
   // Compensation, notice, start date and relocation.
   if (
     short(normalized, LIMIT.logistics)
+    && /\bcurrent (?:annual )?(?:salary|compensation|ctc)\b/.test(normalized)
+  ) {
+    return rule(clean(logistics.currentSalary));
+  }
+  if (
+    short(normalized, LIMIT.logistics)
+    && /\bwhich location are you applying for\b|\bpreferred location\b|\blocation preference\b/.test(normalized)
+  ) {
+    return rule(clean(profile?.preferences?.preferredLocation));
+  }
+  if (
+    short(normalized, LIMIT.logistics)
     && /\b(?:salary|compensation|ctc|pay)\b/.test(normalized)
     && (
       /\b(?:expect|expected|expectation|expectations|desired|require|required|requirement|target|looking for)\b/.test(normalized)

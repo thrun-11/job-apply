@@ -36,6 +36,7 @@ import {
 } from './account.mjs';
 import { recordAccount } from './db.mjs';
 import { decideNextStep } from './flow.mjs';
+import { checkAutofill } from './autofill.mjs';
 
 const DEFAULT_CAPS = Object.freeze({ daily: 10, perCompany: 2 });
 
@@ -555,6 +556,37 @@ function flowCommand(args) {
   });
 }
 
+function autofillCommand(args) {
+  const { positionals, flags } = parseArgs(args);
+  ensureFlags(flags, ['fields', 'answers', 'values', 'profile']);
+  const sub = positionals.shift();
+  if (sub !== 'check') {
+    throw new Error(
+      'usage: node scripts/cli.mjs autofill check --fields <fields.json> --answers <answers.json> --values <values.json> [--profile <profile.json>]',
+    );
+  }
+  noPositionals(positionals);
+  requireFlags(flags, 'fields', 'answers', 'values');
+
+  const fields = readJson(flags.fields, 'fields file');
+  if (!Array.isArray(fields)) throw new Error('fields file must contain a JSON array');
+  const answers = readJson(flags.answers, 'answers file');
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
+    throw new Error('answers file must contain a JSON object keyed by field id');
+  }
+  const values = readJson(flags.values, 'values file');
+
+  let profile = {};
+  if (flags.profile) {
+    profile = readJson(flags.profile, 'profile file');
+  } else {
+    const profilePath = defaultProfilePath();
+    if (fs.existsSync(profilePath)) profile = loadProfile(profilePath);
+  }
+
+  return checkAutofill({ fields, answers, values, profile });
+}
+
 /** Route one command; returns the JSON value to print. */
 async function dispatch(argv) {
   const [command, ...args] = argv;
@@ -584,9 +616,11 @@ async function dispatch(argv) {
       return accountCommand(args);
     case 'flow':
       return flowCommand(args);
+    case 'autofill':
+      return autofillCommand(args);
     default:
       throw new Error(
-        `unknown command: ${command ?? '(missing)'}; usage: node scripts/cli.mjs <setup|queue|preflight|answers|render|mail|record|status|parked|settings|account|flow> [args]`,
+        `unknown command: ${command ?? '(missing)'}; usage: node scripts/cli.mjs <setup|queue|preflight|answers|render|mail|record|status|parked|settings|account|flow|autofill> [args]`,
       );
   }
 }

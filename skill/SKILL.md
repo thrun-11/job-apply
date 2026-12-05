@@ -81,6 +81,7 @@ node scripts/cli.mjs account status
 node scripts/cli.mjs account list
 node scripts/cli.mjs account forget <host>
 node scripts/cli.mjs flow classify --page <page.json> [--fields <fields.json>] [--account-exists]
+node scripts/cli.mjs autofill check --fields <fields.json> --answers <answers.json> --values <values.json>
 ```
 
 Every command prints one JSON document to stdout. Errors go to stderr and exit
@@ -425,3 +426,4 @@ explicitly decided that no application was received.
 - `references/ats-ashby.md` — Ashby URLs, selectors, quirks.
 - `scripts/extract.js` — browser body script evaluated with `javascript_tool`.
 - `scripts/fill.js` — browser body script evaluated with `javascript_tool`.
+- `scripts/values.js` — reads back the form values for the autofill check.

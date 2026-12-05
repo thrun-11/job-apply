@@ -367,3 +367,15 @@ test('never flags an upload control as a question the user must answer', () => {
   assert.equal(out[0].value, null);
   assert.equal(out[0].needsUser, false);
 });
+
+test('answers current salary and preferred location when recorded', () => {
+  const p = profile();
+  p.logistics.currentSalary = '2 LPA';
+  p.preferences = { workplace: 'any', preferredLocation: 'Chennai' };
+  const out = answerFields([
+    { id: 'current', label: 'What is your Current Annual Salary?', kind: 'textarea', required: true },
+    { id: 'which', label: 'Which location are you applying for?', kind: 'select', required: true, options: ['Hyderabad', 'Chennai'] },
+  ], { profile: p, job: ctx.job });
+  assert.equal(out[0].value, '2 LPA');
+  assert.equal(out[1].value, 'Chennai');
+});

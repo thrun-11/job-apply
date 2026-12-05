@@ -37,6 +37,7 @@ export function emptyProfile() {
     },
     logistics: {
       salaryExpectation: '',
+      currentSalary: '',
       noticePeriod: '',
       earliestStart: '',
       willingToRelocate: null,
@@ -49,7 +50,7 @@ export function emptyProfile() {
       veteran: null,
       disability: null,
     },
-    preferences: { workplace: 'any' },
+    preferences: { workplace: 'any', preferredLocation: '' },
     answers: {},
     resume: { doc: {}, variants: {} },
   };
