@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractCode, extractLink, fetchVerification } from '../scripts/mail.mjs';
+import { extractCode, extractLink, fetchVerification, parseEnvFile } from '../scripts/mail.mjs';
 
 test('extracts codes and links from verification emails', () => {
   assert.equal(extractCode('Your security code is 482913. It expires in 10 minutes.'), '482913');
@@ -29,6 +29,37 @@ test('only returns https links and preserves balanced parentheses', () => {
 test('returns null when the inbox has nothing within the timeout', async () => {
   const imap = { search: async () => [], fetchMessage: async () => null };
   assert.equal(await fetchVerification({ imap, since: new Date(), hints: ['greenhouse'], timeoutMs: 50 }), null);
+});
+
+test('parses export lines from the private env file', () => {
+  const parsed = parseEnvFile([
+    '# comment',
+    'export IMAP_HOST=imap.gmail.com',
+    "export IMAP_PASS='abcu eoqi glbx vczd'",
+    'IMAP_PORT=993',
+    '  export IMAP_SECURE="true"  ',
+    'not an assignment',
+  ].join('\n'));
+  assert.deepEqual(parsed, {
+    IMAP_HOST: 'imap.gmail.com',
+    IMAP_PASS: 'abcu eoqi glbx vczd',
+    IMAP_PORT: '993',
+    IMAP_SECURE: 'true',
+  });
+});
+
+test('searches unseen mail since the given date with an imapflow v2 query object', async () => {
+  let criteria;
+  const imap = {
+    search: async (query) => {
+      criteria = query;
+      return [];
+    },
+    fetchMessage: async () => null,
+  };
+  const since = new Date('2026-12-01T00:00:00Z');
+  await fetchVerification({ imap, since, timeoutMs: 10 });
+  assert.deepEqual(criteria, { unseen: true, since });
 });
 
 test('closes the imap adapter after a successful fetch', async () => {

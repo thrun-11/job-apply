@@ -87,8 +87,10 @@ browsing.
 
 ## Mailbox environment variables
 
-The mail helper reads these names from the environment. Set them in your shell
-or Keychain-backed environment; never commit the values to this repository.
+The mail helper reads these names from the environment, or from
+`$JOBAPPLY_HOME/env.sh` (default `~/.jobapply/env.sh`), which the CLI loads on
+first use. Keep that file private (`chmod 600`) and never commit its values to
+this repository. Variables already set in the environment take precedence.
 
 | Variable | Meaning |
 |---|---|
@@ -106,7 +108,7 @@ logs credentials.
 
 1. Install dependencies and the skill: `npm install && ./install.sh`.
 2. Run `node scripts/cli.mjs setup --import profile.json` with a complete profile.
-3. Export the five `IMAP_*` variables and confirm the mailbox signs in.
+3. Put the five `IMAP_*` variables in `~/.jobapply/env.sh` and confirm the mailbox signs in.
 4. Add the allowlist hosts above to `claude-chrome` and connect the browser.
 5. Pick one real Greenhouse or Lever job from Tsenta, fetch its details, and add
    it to the queue:

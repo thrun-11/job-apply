@@ -1,6 +1,10 @@
 // scripts/mail.mjs — extract verification codes/links and poll a job mailbox.
 // Pure extraction helpers plus a lazy, injectable IMAP adapter. Nothing here
-// connects at import time; production credentials come from the environment.
+// connects at import time; production credentials come from the environment
+// or the private $JOBAPPLY_HOME/env.sh file.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const CODE_KEYWORDS = /\b(?:code|verification|passcode)\b/i;
 
@@ -100,9 +104,10 @@ function hintScore(message, hints) {
  * Poll an inbox for a verification code or link.
  *
  * `imap` is any object with `search(criteria)` returning message ids and
- * `fetchMessage(id)` returning `{ from, subject, text }`. The search runs
- * `['UNSEEN', ['SINCE', since]]`; messages are scored by sender/subject hints
- * and the best match that yields a code or link wins. Returns null on timeout.
+ * `fetchMessage(id)` returning `{ from, subject, text }`. The search runs with
+ * the imapflow v2 query `{ unseen: true, since }`; messages are scored by
+ * sender/subject hints and the best match that yields a code or link wins.
+ * Returns null on timeout.
  */
 export async function fetchVerification({ imap, since, hints = [], timeoutMs = 120000 } = {}) {
   if (!imap || typeof imap.search !== 'function' || typeof imap.fetchMessage !== 'function') {
@@ -116,7 +121,7 @@ export async function fetchVerification({ imap, since, hints = [], timeoutMs = 1
     for (;;) {
       let ids = [];
       try {
-        ids = await imap.search(['UNSEEN', ['SINCE', since]]);
+        ids = await imap.search({ unseen: true, since });
       } catch {
         ids = [];
       }
@@ -165,6 +170,50 @@ export async function fetchVerification({ imap, since, hints = [], timeoutMs = 1
   }
 }
 
+/**
+ * Parse `export KEY=VALUE` lines from a private env file. Quoted values lose
+ * one matching pair of surrounding quotes; everything else is taken as-is.
+ */
+export function parseEnvFile(text) {
+  const values = {};
+  for (const line of String(text).split(/\r?\n/)) {
+    const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+    if (!match) continue;
+    const [, key, raw] = match;
+    let value = raw.trim();
+    if (
+      value.length >= 2 &&
+      (value[0] === "'" || value[0] === '"') &&
+      value.at(-1) === value[0]
+    ) {
+      value = value.slice(1, -1);
+    }
+    values[key] = value;
+  }
+  return values;
+}
+
+let envLoaded = false;
+
+/**
+ * Load `$JOBAPPLY_HOME/env.sh` once, without overriding variables already set
+ * in the real environment. The file is optional and expected to be private.
+ */
+function loadJobApplyEnv() {
+  if (envLoaded) return;
+  envLoaded = true;
+  const home = process.env.JOBAPPLY_HOME || path.join(os.homedir(), '.jobapply');
+  let text;
+  try {
+    text = fs.readFileSync(path.join(home, 'env.sh'), 'utf8');
+  } catch {
+    return;
+  }
+  for (const [key, value] of Object.entries(parseEnvFile(text))) {
+    if (process.env[key] === undefined) process.env[key] = value;
+  }
+}
+
 /** True for env values that explicitly disable TLS. */
 function secureFromEnv(value) {
   if (value === undefined || value === '') return true;
@@ -178,6 +227,7 @@ function secureFromEnv(value) {
  * IMAP_USER and IMAP_PASS and are never logged.
  */
 export function createImapClient() {
+  loadJobApplyEnv();
   const host = process.env.IMAP_HOST;
   const port = Number(process.env.IMAP_PORT) || 993;
   const secure = secureFromEnv(process.env.IMAP_SECURE);

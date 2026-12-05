@@ -23,8 +23,11 @@ is no Playwright, Puppeteer, headless browser, or background daemon.
   operator.
 - The Tsenta MCP connected for `get-resume-profile`,
   `get-job-recommendations`, and `get-job-details`.
-- `IMAP_HOST`, `IMAP_USER`, and `IMAP_PASS` set in the environment when a form
-  asks for an email verification code or link.
+- A jobs mailbox reachable over IMAP when a form asks for an email verification
+  code or link. Credentials come from `IMAP_HOST`, `IMAP_USER` and `IMAP_PASS`
+  in the environment, or from `$JOBAPPLY_HOME/env.sh` (default
+  `~/.jobapply/env.sh`, `chmod 600`), which the CLI loads automatically and
+  never overrides real environment variables with.
 
 ## Working directory
 
