@@ -632,6 +632,20 @@ node scripts/cli.mjs record --app "$APP_ID" --status PARKED \
 
 Do not submit with an unverified upload.
 
+**Resume autofill rewrites fields.** Some boards (Lever does this) parse the
+uploaded resume and overwrite the form after the upload. Wait 3 seconds,
+re-extract, and compare every field with `$RUN/answers-page-N.json`. Re-apply
+any value the parser changed. Never keep an autofilled value that contradicts
+the profile: a country-only location (`IND`), a former employer in "Current
+company", or a typo the parser introduced. The profile is authoritative, not the
+parser.
+
+**Location fields are autocompletes.** Lever and Workday location inputs keep a
+hidden selected id. Setting the text alone leaves that id stale, so the form
+submits the wrong place. Drive it like a person: clear the field, type the city,
+wait 2–3 seconds, click the matching suggestion, then verify the hidden value
+changed (read `input[name=selectedLocation]` on Lever). Only then continue.
+
 Only upload files under the repository's `artifacts/` directory. `file_upload`
 rejects paths outside the project and outside `CCB_UPLOAD_ROOTS`.
 

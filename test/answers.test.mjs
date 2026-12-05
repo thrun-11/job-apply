@@ -293,7 +293,7 @@ test('current employer and title pick the current entry, not entry 0', () => {
   assert.equal(out.title.value, 'Staff Engineer');
 });
 
-test('without a current role, the latest end date wins', () => {
+test('without a current role, current company and title stay blank', () => {
   const p = profile();
   p.experience = [
     { company: 'Newest Co', title: 'Lead', start: '2021-01', end: '2022-12' },
@@ -303,9 +303,11 @@ test('without a current role, the latest end date wins', () => {
   const out = Object.fromEntries(answerFields([
     { id:'company', label:'Current company', kind:'text', required:true },
     { id:'title', label:'Current job title', kind:'text', required:true },
+    { id:'generic', label:'Job title', kind:'text', required:false },
   ], { profile: p, job: ctx.job }).map(a => [a.id, a]));
-  assert.equal(out.company.value, 'Newest Co');
-  assert.equal(out.title.value, 'Lead');
+  assert.equal(out.company.value, null);
+  assert.equal(out.title.value, null);
+  assert.equal(out.generic.value, 'Lead');
 });
 
 test('work authorization uses the job location and never guesses from home country', () => {
@@ -331,4 +333,37 @@ test('work authorization uses the job location and never guesses from home count
   const unresolved = answerFields([fields[1]], unresolvedCtx)[0];
   assert.equal(unresolved.value, null);
   assert.equal(unresolved.needsUser, true);
+});
+
+test('answers salary and notice questions rendered as textareas', () => {
+  const out = answerFields([
+    { id: 'a', label: 'What is your Expected Annual Salary ?', kind: 'textarea', required: true },
+    { id: 'b', label: 'What is your notice period?', kind: 'textarea', required: true },
+    { id: 'c', label: 'Describe a project you are proud of', kind: 'textarea', required: true },
+  ], ctx);
+  assert.equal(out[0].value, '2500000 INR');
+  assert.equal(out[1].value, '30 days');
+  assert.equal(out[2].value, null);
+  assert.equal(out[2].needsUser, true);
+});
+
+test('never claims a former employer as the current company', () => {
+  const past = profile();
+  past.resume = { doc: { experience: [
+    { company: 'Old Co', title: 'Engineer', start: 'Jan 2024', end: 'Sep 2026', bullets: [] },
+  ] } };
+  const out = answerFields([
+    { id: '1', label: 'Current company', kind: 'text', required: false },
+    { id: '2', label: 'Job title', kind: 'text', required: false },
+  ], { profile: past, job: { title: 'AI Engineer', company: 'Acme', location: 'Chennai' } });
+  assert.equal(out[0].value, null);
+  assert.equal(out[1].value, 'Engineer');
+});
+
+test('never flags an upload control as a question the user must answer', () => {
+  const out = answerFields([
+    { id: 'f', label: 'Resume/CV', kind: 'file', required: true },
+  ], ctx);
+  assert.equal(out[0].value, null);
+  assert.equal(out[0].needsUser, false);
 });

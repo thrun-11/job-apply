@@ -128,3 +128,21 @@ single application page. Click it once with `computer` `left_click`.
 | Location autocomplete rejects the profile city | `Lever location field did not accept "<city>"; needs the operator` |
 
 The general park conditions in `run-loop.md` still apply.
+
+## Resume autofill
+
+Uploading a resume makes Lever parse it and write into the form, including
+fields already answered. After the upload, wait, re-extract and re-apply the
+answer map. Common clobbers:
+
+- `Current location` becomes a country code such as `IND`.
+- `Current company` becomes the most recent employer from the resume, even when
+  that role ended.
+- Employer names can pick up capitalisation typos from the PDF text.
+
+## Location autocomplete
+
+`input[name=location]` is backed by `input[name=selectedLocation]`. Typing text
+without choosing a suggestion leaves the hidden id pointing at the old value.
+Type the city, wait for the suggestion list, click the best match, and confirm
+`selectedLocation` changed before moving on.

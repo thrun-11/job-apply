@@ -513,6 +513,11 @@ function companyOf(entry) {
   return clean(entry?.company ?? entry?.employer ?? entry?.organization ?? entry?.organisation ?? entry?.name);
 }
 
+/** Only a role with an open end date counts as current employment. */
+function currentlyEmployedExperienceOf(profile) {
+  return experienceEntries(profile).find((entry) => isCurrentEnd(entry?.end)) ?? null;
+}
+
 function titleOf(entry) {
   return clean(entry?.title ?? entry?.position ?? entry?.role ?? entry?.jobTitle);
 }
@@ -701,9 +706,11 @@ function applyRules(normalized, field, ctx) {
     return rule(educationLevel(education));
   }
 
-  // Current employment: the entry whose end is empty/Present/current, else the
-  // one with the latest end date. The array order is never trusted.
+  // Current employment: only a role with an open end date is current. A role
+  // that has ended must leave "current company" blank, never claim the last
+  // employer as present.
   const experience = currentExperienceOf(profile);
+  const currentRole = currentlyEmployedExperienceOf(profile);
   if (
     short(normalized, LIMIT.employer)
     && (
@@ -712,14 +719,14 @@ function applyRules(normalized, field, ctx) {
       || /^(?:company|employer|company name|employer name)$/.test(normalized)
     )
   ) {
-    return rule(companyOf(experience));
+    return rule(companyOf(currentRole));
+  }
+  if (short(normalized, LIMIT.employer) && /\bcurrent (?:job title|title|position|role)\b/.test(normalized)) {
+    return rule(titleOf(currentRole));
   }
   if (
     short(normalized, LIMIT.employer)
-    && (
-      /\bcurrent (?:job title|title|position|role)\b/.test(normalized)
-      || /\bjob title\b|\bposition title\b|\bdesignation\b/.test(normalized)
-    )
+    && /(?:^|\b)(?:job title|position title|designation)(?:$|\b)/.test(normalized)
   ) {
     return rule(titleOf(experience));
   }
@@ -800,12 +807,20 @@ function answerOne(field, ctx) {
     return finalize(field, { value: saved, source: 'saved' });
   }
 
+  // Rules run before the open-ended check: boards like Lever render short
+  // factual questions (salary, notice) as textareas, and those must still be
+  // answered from the profile. A genuinely open-ended question matches no
+  // rule, so it still falls through to the needsUser branch.
+  const answer = applyRules(normalized, field, ctx);
+  if (answer) return finalize(field, answer);
+
   if (isOpenEnded(field)) {
     return { id: field?.id, value: null, source: 'profile', needsUser: Boolean(field?.required) };
   }
 
-  const answer = applyRules(normalized, field, ctx);
-  if (answer) return finalize(field, answer);
+  if (String(field?.kind ?? '').toLowerCase() === 'file') {
+    return { id: field?.id, value: null, source: 'profile', needsUser: false };
+  }
 
   return { id: field?.id, value: null, source: 'profile', needsUser: Boolean(field?.required) };
 }
