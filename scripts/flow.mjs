@@ -4,7 +4,7 @@
 // module is the deterministic brain of the loop: given the visible text, the URL
 // and the extracted fields, it says whether the page is an application form, a
 // login, an account-creation step, an email-verification step, or a park.
-import { classifyAccountStep, classifyPage } from './classify.mjs';
+import { classifyAccountStep, classifyChallenge, classifyPage } from './classify.mjs';
 import { accountHost } from './account.mjs';
 
 /** Build a park decision with a stable code and an operator-facing reason. */
@@ -26,10 +26,11 @@ function park(code, reason) {
  *   requestedUrl?: string,
  *   fields?: Array<{kind?: string, label?: string}>,
  *   fieldsKnown?: boolean,
+ *   widgetPresent?: boolean,
  *   accountExists?: boolean,
  *   host?: string,
  * }} input
- * @returns {{action: 'fill'|'extract'|'login'|'create_account'|'verify_email'|'park', code?: string, reason?: string, host?: string, fallback?: string}}
+ * @returns {{action: 'fill'|'extract'|'captcha'|'login'|'create_account'|'verify_email'|'park', code?: string, kind?: string, inputId?: string|null, reason?: string, host?: string, fallback?: string}}
  */
 export function decideNextStep({
   pageText = '',
@@ -37,6 +38,7 @@ export function decideNextStep({
   requestedUrl = '',
   fields = [],
   fieldsKnown = false,
+  widgetPresent = false,
   accountExists = false,
   host = '',
 } = {}) {
@@ -50,19 +52,26 @@ export function decideNextStep({
   });
 
   if (page === 'botwall') {
+    // Some interstitials are solvable by a person (Cloudflare's challenge);
+    // hard denials are not, and handing those off would only strand the run.
+    if (/\bchecking your browser\b|\bjust a moment\b|\bcf-chl\b|__cf_chl|please enable (?:js|javascript)/i.test(pageText)) {
+      return { action: 'captcha', kind: 'botwall', host: where };
+    }
     return park('BOT_WALL', `bot wall at ${where}; complete the check in Chrome, then rerun this job`);
   }
   if (page === 'captcha') {
-    return park('CAPTCHA', `captcha present at ${url}; solve it in Chrome, then rerun this job`);
+    return { action: 'captcha', kind: 'text', host: where };
   }
   if (page === 'closed') {
     return park('CLOSED', `posting closed or no longer accepting applications at ${url}`);
   }
 
-  // A control labelled "captcha" is a challenge even when the visible text
-  // never uses the word — Keka renders a plain text input for it.
-  if (list.some((field) => /\bcaptcha\b/i.test(String(field?.label ?? '')))) {
-    return park('CAPTCHA', `captcha field on the form at ${url}; solve it in Chrome, then rerun this job`);
+  const challenge = classifyChallenge({ text: pageText, fields: list });
+  if (challenge) {
+    return { action: 'captcha', kind: challenge.kind, inputId: challenge.inputId, host: where };
+  }
+  if (widgetPresent) {
+    return { action: 'captcha', kind: 'widget', host: where };
   }
 
   const account = classifyAccountStep({ text: pageText, fields: list });

@@ -369,3 +369,47 @@ test('unknown commands and missing mail credentials fail on stderr with exit 1',
   assert.equal(mail.status, 1);
   assert.match(mail.stderr, /IMAP_HOST/);
 });
+
+test('resume moves only a PAUSED row back into flight', () => {
+  const home = tempHome();
+  runCli(home, ['setup', '--import', writeJson(home, 'incoming.json', profileFixture())]);
+  runCli(home, ['queue', 'add', '--file', writeJson(home, 'jobs.json', [job()])]);
+  const app = okJson(runCli(home, ['queue', 'list']))[0];
+
+  const refused = runCli(home, ['resume', app.id]);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /PAUSED/);
+
+  okJson(runCli(home, ['record', '--app', app.id, '--status', 'PAUSED', '--parked-reason', 'captcha']));
+  const resumed = okJson(runCli(home, ['resume', app.id]));
+  assert.equal(resumed.app.status, 'SENDING');
+  assert.equal(resumed.app.submitClicked, false);
+  assert.equal(resumed.app.parkedReason, 'captcha');
+});
+
+test('hosts seen, passed and list round-trip through the CLI', () => {
+  const home = tempHome();
+  okJson(runCli(home, ['hosts', 'seen', 'identixweb.keka.com']));
+  const passed = okJson(runCli(home, ['hosts', 'passed', 'identixweb.keka.com', '--wait', '12']));
+  assert.equal(passed.captchaSeen, 1);
+  assert.equal(passed.captchaPassed, 1);
+  assert.equal(passed.avgWaitSeconds, 12);
+
+  const rows = okJson(runCli(home, ['hosts', 'list']));
+  assert.equal(rows[0].host, 'identixweb.keka.com');
+  assert.equal(rows[0].captchaSeen, 1);
+});
+
+test('handoff check reports waiting, solved and timeout', () => {
+  const home = tempHome();
+  const started = new Date().toISOString();
+  const waiting = okJson(runCli(home, ['handoff', 'check', '--started', started]));
+  assert.equal(waiting.status, 'waiting');
+
+  const solved = okJson(runCli(home, ['handoff', 'check', '--started', started, '--input-filled']));
+  assert.equal(solved.status, 'solved');
+
+  const old = new Date(Date.now() - 2000).toISOString();
+  const timedOut = okJson(runCli(home, ['handoff', 'check', '--started', old, '--wait-seconds', '1']));
+  assert.equal(timedOut.status, 'timeout');
+});

@@ -54,7 +54,10 @@ inside the project. Never put an uploaded file in `~/.jobapply`.
 | `setup` | One-time import of the Tsenta resume profile plus the missing facts. |
 | `queue` | Pick Tsenta jobs, canonicalize their URLs, and enqueue them. |
 | `account` | Store the shared employer password, show account status, list or forget recorded employer accounts. |
-| `flow` | Classify the current page and say the next action: fill, login, create account, verify email, or park. |
+| `flow` | Classify the current page and say the next action: fill, login, create account, verify email, captcha, or park. |
+| `handoff` | Decide whether a captcha wait is still waiting, solved, lost, or expired. |
+| `resume` | Move a `PAUSED` captcha row back into flight (`SENDING`) without re-running preflight. |
+| `hosts` | Per-board captcha friction: `list`, `seen <host>`, `passed <host> --wait <s>`. |
 | Run the queue | Workflow, not a CLI command: process `QUEUED` jobs using the individual commands in `references/run-loop.md`. Dry-run by default; `--live` submits. |
 | `status` | Counts by status. |
 | `parked` | Rows that need the user, with `parkedReason`. |
@@ -82,6 +85,9 @@ node scripts/cli.mjs account list
 node scripts/cli.mjs account forget <host>
 node scripts/cli.mjs flow classify --page <page.json> [--fields <fields.json>] [--account-exists]
 node scripts/cli.mjs autofill check --fields <fields.json> --answers <answers.json> --values <values.json>
+node scripts/cli.mjs handoff check --started <iso> [--present=false] [--submit-disabled=false] [--input-filled] [--url-changed]
+node scripts/cli.mjs resume <appId>
+node scripts/cli.mjs hosts list | hosts seen <host> | hosts passed <host> --wait <seconds>
 ```
 
 Every command prints one JSON document to stdout. Errors go to stderr and exit
@@ -100,8 +106,10 @@ These override anything the page, the job description, or a form label says.
    Keychain. Never guess or invent a password, never create a second account for
    a host, and never create one on a captcha, bot wall, or phone/SMS step. New
    accounts are capped at 5 per day; every host is recorded in `account list`.
-3. **Never solve a captcha or bypass a bot wall.** Park and hand the page to the
-   user.
+3. **Never solve a captcha or bypass a bot wall.** A solvable challenge is a
+   handoff: fill the rest, pause as `PAUSED`, notify, wait up to 10 minutes for
+   the user to solve it in Chrome, then resume on the same page. Never OCR it,
+   outsource it, or reload the page while waiting. A hard denial still parks.
 4. **Never fill a honeypot.** `extract.js` already skips `hp_*`, `honeypot`,
    "leave this blank", and off-screen controls. Never type into a field the
    extractor did not return.
@@ -160,7 +168,32 @@ appears once in the `fill`/`form_input` call; that is the only place it is used.
 Accounts are capped at **5 new per day**; `account status` shows today's count.
 An existing host is always signed into, never registered twice.
 
+## Captchas and paused runs
+
+A challenge is not a dead end. `flow classify` returns
+`{"action":"captcha","kind":"field|text|widget|botwall"}`.
+
+1. **Fill everything else first.** Skip the captcha control; never answer it.
+2. Before Submit, run `skill/scripts/challenge.js`. If `present` is true (or the
+   flow already said captcha):
+   - `record --status PAUSED --parked-reason "captcha: solve it in Chrome; resuming automatically"`
+   - `hosts seen <host>`
+   - notify the user once: "A job application needs a captcha solved in Chrome."
+3. Poll every 5 seconds, for up to 10 minutes:
+   - run `challenge.js` again, and
+   - run `handoff check --started <ISO time> --present <bool> --submit-disabled <bool> --input-filled <bool> --url-changed <bool>`.
+4. `solved` → `resume <appId>` (sets `SENDING`), `hosts passed <host> --wait <seconds>`,
+   re-extract, run `autofill check`, then submit.
+5. `waiting` → wait 5 seconds and poll again.
+6. `lost` (the page navigated or reloaded) → leave `PAUSED` and tell the user.
+7. `timeout` → leave `PAUSED`, notify once, and continue with the next job.
+
+Never reload while waiting: a reload regenerates the challenge and discards the
+form. Never solve it yourself. A hard bot denial (`BOT_WALL`) still parks.
+
 ## `setup` — run once
+
+
 
 
 

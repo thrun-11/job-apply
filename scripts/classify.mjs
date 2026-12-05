@@ -221,6 +221,28 @@ export function classifyAccountStep({ text = '', fields = [] } = {}) {
   return null;
 }
 
+/** Labels that mark a control as a human challenge. */
+const CAPTCHA_FIELD_PATTERN = /\bcaptcha\b|\bhuman verification\b|\bare you (?:a )?robot\b/i;
+
+/**
+ * Detect a human challenge from the page text and extracted fields.
+ *
+ * Returns `{kind: 'field', inputId}` for a captcha-labelled control (Keka uses
+ * a plain text input), `{kind: 'text'}` when the page says captcha, or null.
+ * A DOM widget (reCAPTCHA/hCaptcha/Turnstile) is reported separately by
+ * `skill/scripts/challenge.js` and passed to `flow` as `widgetPresent`.
+ *
+ * @param {{ text?: string, fields?: Array<{id?: string, label?: string}> }} input
+ * @returns {{kind: 'field'|'text', inputId: string|null}|null}
+ */
+export function classifyChallenge({ text = '', fields = [] } = {}) {
+  const list = Array.isArray(fields) ? fields : [];
+  const field = list.find((entry) => CAPTCHA_FIELD_PATTERN.test(String(entry?.label ?? '')));
+  if (field) return { kind: 'field', inputId: field.id ?? null };
+  if (CAPTCHA_PATTERN.test(String(text ?? ''))) return { kind: 'text', inputId: null };
+  return null;
+}
+
 /**
  * Classify whether a submit actually went through.
  *

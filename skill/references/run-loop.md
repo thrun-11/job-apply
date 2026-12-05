@@ -262,6 +262,7 @@ report walls and email-verification prompts. It prints one of:
 | `verify_email` | Run the verification flow below, then return to step 5. |
 | `login` | Run the account flow below. |
 | `create_account` | Run the account flow below. |
+| `captcha` | Continue filling everything else, never the challenge, then pause at step 12. |
 | `fill` | Continue to step 7 (only possible once fields are known). |
 | `extract` | Continue to step 6: extract the fields, then re-classify. |
 
@@ -454,6 +455,8 @@ process.stdout.write(JSON.stringify({ aiBait, openEnded }, null, 2) + "\n");
   it exactly matches an option; otherwise park if required, omit if optional.
 - Do not answer EEO, demographic, disability, veteran, or criminal-history
   questions from inference. Use the stored EEO value or the decline option.
+- Leave any captcha-labelled field blank. The challenge is solved by the human
+  at step 12, never by the answer engine.
 
 Write the final values for this page to `$RUN/answers-page-1.json` as one JSON
 object keyed by field id:
@@ -774,6 +777,52 @@ current `text`, `url`, `requestedUrl`, and `hasFormFields: true`, then run the
 step 5 classifier command against that file. A visible captcha or bot wall parks
 before any click.
 
+Before looking for the submit control, check for a human challenge:
+
+```text
+mcp__claude-chrome__javascript_tool:
+  action: "javascript_exec"
+  tabId: <TAB_ID>
+  text: |
+    <entire contents of skill/scripts/challenge.js, verbatim>
+```
+
+If `present` is true, or the step 5 classifier returned `captcha`, run the
+handoff:
+
+1. Persist the pause and record the host:
+
+```bash
+node scripts/cli.mjs record --app "$APP_ID" --status PAUSED \
+  --parked-reason "captcha: solve it in Chrome; resuming automatically"
+node scripts/cli.mjs hosts seen <host>
+```
+
+2. Notify the user once (push notification when available; otherwise say it in
+   the terminal): "A job application needs a captcha solved in Chrome."
+3. Poll every 5 seconds for up to 10 minutes. Write the challenge result to
+   `$RUN/challenge.json` and decide:
+
+```bash
+node scripts/cli.mjs handoff check --started "<pause time ISO>" \
+  --present <true|false> --submit-disabled <true|false> \
+  --input-filled <true|false> --url-changed <true|false>
+```
+
+`waiting` → wait 5 seconds and poll again. `solved` → resume. `timeout` → leave
+the row `PAUSED`, notify once more, and continue with the next job. `lost` →
+leave `PAUSED` and tell the user the page was navigated away.
+
+4. On `solved`:
+
+```bash
+node scripts/cli.mjs resume "$APP_ID"
+node scripts/cli.mjs hosts passed <host> --wait <seconds waited>
+```
+
+Re-extract, run step 9's autofill check, then continue with the submit below.
+Do not reload: reloading regenerates the challenge and loses the form.
+
 Find the ATS-specific submit control using the exact text in the matching
 `references/ats-*.md` file:
 
@@ -945,6 +994,7 @@ record a dry run as `SENT`.
 |---|---|
 | `QUEUED` | Waiting, or a dry run finished. Eligible for the next run. |
 | `SENDING` | Set after preflight and before browser work; reserves today's cap slot until the row is sent or parked. |
+| `PAUSED` | Waiting on a human captcha in the open tab. Resumable with `resume`; does not hold a cap slot. |
 | `SENT` | Confirmation page, URL, or email matched. `confirmation` holds the text. |
 | `SENT_UNCONFIRMED` | Submit was clicked, no confirmation within 60s. Never resubmit. |
 | `PARKED` | Needs the user; `parkedReason` says exactly what. |

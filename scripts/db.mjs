@@ -70,6 +70,14 @@ CREATE TABLE IF NOT EXISTS accounts (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS host_stats (
+  host              TEXT PRIMARY KEY,
+  captcha_seen      INTEGER NOT NULL DEFAULT 0,
+  captcha_passed    INTEGER NOT NULL DEFAULT 0,
+  last_seen_at      TEXT,
+  avg_wait_seconds  REAL
+);
+
 CREATE TABLE IF NOT EXISTS runs (
   id              TEXT PRIMARY KEY,
   app_id          TEXT NOT NULL,
@@ -330,6 +338,65 @@ export function countAccountsCreatedToday(db, { now: at = new Date() } = {}) {
   return db
     .prepare("SELECT COUNT(*) AS count FROM accounts WHERE status = 'created' AND substr(created_at, 1, 10) = ?")
     .get(day).count;
+}
+
+/** Fetch captcha statistics for one host, or undefined. */
+export function getHostStats(db, host) {
+  const row = db.prepare('SELECT * FROM host_stats WHERE host = ?').get(host);
+  if (!row) return undefined;
+  return {
+    host: row.host,
+    captchaSeen: row.captcha_seen,
+    captchaPassed: row.captcha_passed,
+    lastSeenAt: row.last_seen_at,
+    avgWaitSeconds: row.avg_wait_seconds,
+  };
+}
+
+/** Record that a host showed a captcha. */
+export function recordCaptchaSeen(db, host, { now: at = new Date() } = {}) {
+  const ts = new Date(at).toISOString();
+  db.prepare(
+    `INSERT INTO host_stats (host, captcha_seen, captcha_passed, last_seen_at)
+     VALUES (?, 1, 0, ?)
+     ON CONFLICT (host) DO UPDATE SET
+       captcha_seen = captcha_seen + 1,
+       last_seen_at = excluded.last_seen_at`,
+  ).run(host, ts);
+  return getHostStats(db, host);
+}
+
+/** Record that a human solved a host's captcha, keeping a rolling average wait. */
+export function recordCaptchaPassed(db, host, { waitSeconds = 0, now: at = new Date() } = {}) {
+  const ts = new Date(at).toISOString();
+  const existing = getHostStats(db, host);
+  const passed = (existing?.captchaPassed ?? 0) + 1;
+  const previousAvg = existing?.avgWaitSeconds ?? 0;
+  const avg = ((previousAvg * (passed - 1)) + Number(waitSeconds || 0)) / passed;
+  db.prepare(
+    `INSERT INTO host_stats (host, captcha_seen, captcha_passed, last_seen_at, avg_wait_seconds)
+     VALUES (?, 1, ?, ?, ?)
+     ON CONFLICT (host) DO UPDATE SET
+       captcha_seen = MAX(captcha_seen, 1),
+       captcha_passed = excluded.captcha_passed,
+       last_seen_at = excluded.last_seen_at,
+       avg_wait_seconds = excluded.avg_wait_seconds`,
+  ).run(host, passed, ts, avg);
+  return getHostStats(db, host);
+}
+
+/** List captcha statistics, busiest first. */
+export function listHostStats(db) {
+  return db
+    .prepare('SELECT * FROM host_stats ORDER BY captcha_seen DESC, host ASC')
+    .all()
+    .map((row) => ({
+      host: row.host,
+      captchaSeen: row.captcha_seen,
+      captchaPassed: row.captcha_passed,
+      lastSeenAt: row.last_seen_at,
+      avgWaitSeconds: row.avg_wait_seconds,
+    }));
 }
 
 /** Read a setting, returning `fallback` when unset. */

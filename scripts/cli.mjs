@@ -20,6 +20,9 @@ import {
   listAccounts,
   countAccountsCreatedToday,
   deleteAccount,
+  listHostStats,
+  recordCaptchaSeen,
+  recordCaptchaPassed,
 } from './db.mjs';
 import { loadProfile, saveProfile, validateProfile, defaultProfilePath } from './profile.mjs';
 import { enqueueApplication, listByStatus, findAppliedMatch } from './queue.mjs';
@@ -37,6 +40,7 @@ import {
 import { recordAccount } from './db.mjs';
 import { decideNextStep } from './flow.mjs';
 import { checkAutofill } from './autofill.mjs';
+import { DEFAULT_WAIT_MS, evaluateHandoff } from './handoff.mjs';
 
 const DEFAULT_CAPS = Object.freeze({ daily: 10, perCompany: 2 });
 
@@ -340,6 +344,7 @@ const DOCUMENTED_STATUSES = Object.freeze([
   'SENT',
   'SENT_UNCONFIRMED',
   'COMPLETED',
+  'PAUSED',
   'PARKED',
   'FAILED',
   'SKIPPED',
@@ -587,6 +592,86 @@ function autofillCommand(args) {
   return checkAutofill({ fields, answers, values, profile });
 }
 
+/** A boolean flag's value, with a default when it was not passed. */
+function flagBoolean(flags, name, fallback) {
+  return flags[name] === undefined ? fallback : flags[name] === true;
+}
+
+function handoffCommand(args) {
+  const { positionals, flags } = parseArgs(args, [
+    'present',
+    'submit-disabled',
+    'input-filled',
+    'url-changed',
+  ]);
+  ensureFlags(flags, [
+    'started',
+    'wait-seconds',
+    'present',
+    'submit-disabled',
+    'input-filled',
+    'url-changed',
+  ]);
+  const sub = positionals.shift();
+  if (sub !== 'check') {
+    throw new Error(
+      'usage: node scripts/cli.mjs handoff check --started <iso> [--present=false] [--submit-disabled=false] [--input-filled=true] [--url-changed=true] [--wait-seconds 600]',
+    );
+  }
+  noPositionals(positionals);
+  requireFlags(flags, 'started');
+
+  const waitSeconds = flags['wait-seconds'] === undefined ? null : Number(flags['wait-seconds']);
+  return evaluateHandoff({
+    startedAt: flags.started,
+    waitMs: Number.isFinite(waitSeconds) && waitSeconds > 0 ? waitSeconds * 1000 : DEFAULT_WAIT_MS,
+    present: flagBoolean(flags, 'present', true),
+    submitDisabled: flagBoolean(flags, 'submit-disabled', true),
+    inputFilled: flagBoolean(flags, 'input-filled', false),
+    urlChanged: flagBoolean(flags, 'url-changed', false),
+  });
+}
+
+function resumeCommand(args) {
+  const { positionals, flags } = parseArgs(args);
+  ensureFlags(flags, []);
+  const appId = positionals[0];
+  if (!appId) throw new Error('usage: node scripts/cli.mjs resume <appId>');
+  if (positionals.length > 1) throw new Error(`unexpected argument: ${positionals[1]}`);
+
+  const app = getApplication(getDb(), appId);
+  if (!app) throw new Error(`application not found: ${appId}`);
+  if (app.status !== 'PAUSED') {
+    throw new Error(`application is ${app.status}, not PAUSED; only a paused captcha handoff can resume`);
+  }
+
+  const updated = updateApplication(getDb(), appId, { status: 'SENDING' });
+  logRun(getDb(), { appId, step: 'resume', detail: { url: updated.canonicalUrl, previous: 'PAUSED' } });
+  return { ok: true, app: updated };
+}
+
+function hostsCommand(args) {
+  const { positionals, flags } = parseArgs(args);
+  ensureFlags(flags, ['wait']);
+  const sub = positionals.shift();
+
+  if (sub === 'list') {
+    noPositionals(positionals);
+    return listHostStats(getDb());
+  }
+
+  if (sub === 'seen' || sub === 'passed') {
+    const host = positionals[0];
+    if (!host) throw new Error(`usage: node scripts/cli.mjs hosts ${sub} <host> [--wait <seconds>]`);
+    if (positionals.length > 1) throw new Error(`unexpected argument: ${positionals[1]}`);
+    if (sub === 'seen') return recordCaptchaSeen(getDb(), host);
+    const waitSeconds = flags.wait === undefined ? 0 : Number(flags.wait);
+    return recordCaptchaPassed(getDb(), host, { waitSeconds: Number.isFinite(waitSeconds) ? waitSeconds : 0 });
+  }
+
+  throw new Error('usage: node scripts/cli.mjs hosts list | hosts seen <host> | hosts passed <host> [--wait <seconds>]');
+}
+
 /** Route one command; returns the JSON value to print. */
 async function dispatch(argv) {
   const [command, ...args] = argv;
@@ -618,9 +703,15 @@ async function dispatch(argv) {
       return flowCommand(args);
     case 'autofill':
       return autofillCommand(args);
+    case 'handoff':
+      return handoffCommand(args);
+    case 'resume':
+      return resumeCommand(args);
+    case 'hosts':
+      return hostsCommand(args);
     default:
       throw new Error(
-        `unknown command: ${command ?? '(missing)'}; usage: node scripts/cli.mjs <setup|queue|preflight|answers|render|mail|record|status|parked|settings|account|flow|autofill> [args]`,
+        `unknown command: ${command ?? '(missing)'}; usage: node scripts/cli.mjs <setup|queue|preflight|answers|render|mail|record|status|parked|settings|account|flow|autofill|handoff|resume|hosts> [args]`,
       );
   }
 }

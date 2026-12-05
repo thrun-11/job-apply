@@ -83,7 +83,9 @@ row is better than a wrong value.
 
 Every park names the exact page, host, or field:
 
-- `CAPTCHA` / `BOT_WALL` — solve it in Chrome, then rerun the job.
+- `CAPTCHA` — a solvable challenge is a handoff, not a park: fill the rest,
+  pause as `PAUSED`, notify, wait up to 10 minutes, resume on the same page
+  (run-loop step 12). A hard `BOT_WALL` denial still parks.
 - `PHONE_VERIFICATION` — the skill reads email only; verify the phone yourself.
 - `SSO_ONLY` — social sign-in cannot be driven; sign in yourself.
 - `NO_FORM` — extraction found no controls; inspect the page.

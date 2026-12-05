@@ -82,15 +82,31 @@ test('asks for email verification when the page prompts for a code', () => {
   assert.equal(decision.action, 'verify_email');
 });
 
-test('parks walls that cannot be automated', () => {
-  assert.equal(
-    decideNextStep({ pageText: 'Verify you are human', url: 'https://x.example/apply', fields: [] }).code,
-    'CAPTCHA',
-  );
-  assert.equal(
-    decideNextStep({ pageText: 'Checking your browser before accessing', url: 'https://x.example/apply', fields: [] }).code,
-    'BOT_WALL',
-  );
+test('hands solvable challenges to the human and parks hard walls', () => {
+  const captchaText = decideNextStep({
+    pageText: 'Verify you are human',
+    url: 'https://x.example/apply',
+    fields: [],
+  });
+  assert.equal(captchaText.action, 'captcha');
+  assert.equal(captchaText.kind, 'text');
+
+  const botCheck = decideNextStep({
+    pageText: 'Checking your browser before accessing',
+    url: 'https://x.example/apply',
+    fields: [],
+  });
+  assert.equal(botCheck.action, 'captcha');
+  assert.equal(botCheck.kind, 'botwall');
+
+  const denied = decideNextStep({
+    pageText: 'Access to this page has been denied',
+    url: 'https://x.example/apply',
+    fields: [],
+  });
+  assert.equal(denied.action, 'park');
+  assert.equal(denied.code, 'BOT_WALL');
+
   assert.equal(
     decideNextStep({ pageText: 'We sent an SMS code to verify your phone', url: 'https://x.example/apply', fields: [] }).code,
     'PHONE_VERIFICATION',
@@ -105,15 +121,16 @@ test('parks walls that cannot be automated', () => {
   );
 });
 
-test('parks a captcha control even when the page text never says captcha', () => {
+test('a captcha control is a handoff, even when the page text never says captcha', () => {
   const decision = decideNextStep({
     pageText: 'Apply for this job',
     url: 'https://identixweb.keka.com/careers/applyjob/98602',
     fields: [field('First Name'), field('Captcha', 'text')],
     fieldsKnown: true,
   });
-  assert.equal(decision.action, 'park');
-  assert.equal(decision.code, 'CAPTCHA');
+  assert.equal(decision.action, 'captcha');
+  assert.equal(decision.kind, 'field');
+  assert.equal(decision.inputId, 'Captcha');
 });
 
 test('parks a page with neither a form nor an account step once fields are known', () => {
@@ -130,4 +147,16 @@ test('parks a page with neither a form nor an account step once fields are known
 test('asks for extraction when fields have not been read yet', () => {
   const decision = decideNextStep({ pageText: 'Welcome', url: 'https://x.example/apply' });
   assert.equal(decision.action, 'extract');
+});
+
+test('a DOM captcha widget is a handoff', () => {
+  const decision = decideNextStep({
+    pageText: 'Apply for this job',
+    url: 'https://acme.example/apply',
+    fields: [field('First Name')],
+    fieldsKnown: true,
+    widgetPresent: true,
+  });
+  assert.equal(decision.action, 'captcha');
+  assert.equal(decision.kind, 'widget');
 });

@@ -103,9 +103,21 @@ node scripts/cli.mjs account status
 ```
 
 New accounts are capped at 5 per UTC day and every host is recorded; a host that
-already exists is signed into, never registered twice. Captchas, bot walls,
-phone/SMS verification and social-only sign-in still park. The password is never
-written to the profile, the repository or an artifact.
+already exists is signed into, never registered twice. Phone/SMS verification
+and social-only sign-in still park. The password is never written to the
+profile, the repository or an artifact.
+
+## Captchas
+
+A solvable challenge is a handoff, not a dead end. The skill fills everything
+else, pauses the row as `PAUSED`, notifies you, and waits up to 10 minutes while
+you solve it in Chrome. It then resumes on the same page and submits. It never
+solves, OCRs or outsources a captcha.
+
+```bash
+node scripts/cli.mjs resume <appId>     # after solving, if the run timed out
+node scripts/cli.mjs hosts list         # per-board captcha friction
+```
 
 ## Mailbox environment variables
 
