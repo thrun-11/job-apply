@@ -28,6 +28,22 @@ function jaFillNormalize(value) {
     .replace(/\s+/g, ' ');
 }
 
+/** querySelectorAll across open shadow roots, matching extract.js. */
+function jaFillDeepQueryAll(root, selector) {
+  const found = [];
+  const visit = (node) => {
+    if (!node || typeof node.querySelectorAll !== 'function') return;
+    const matches = node.querySelectorAll(selector);
+    for (let i = 0; i < matches.length; i++) found.push(matches[i]);
+    const all = node.querySelectorAll('*');
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].shadowRoot) visit(all[i].shadowRoot);
+    }
+  };
+  visit(root);
+  return found;
+}
+
 function jaFillView(el) {
   const doc = el && el.ownerDocument;
   const view = doc && doc.defaultView;
@@ -117,7 +133,7 @@ function jaFillLabelFor(el) {
   }
   const doc = el.ownerDocument;
   if (!doc || !doc.querySelectorAll) return '';
-  const labels = doc.querySelectorAll('label[for]');
+  const labels = jaFillDeepQueryAll(el.getRootNode ? el.getRootNode() : doc, 'label[for]');
   for (let i = 0; i < labels.length; i++) {
     if (labels[i].getAttribute('for') === id) {
       const text = jaFillLabelText(labels[i]) || jaFillTextOf(labels[i]);
@@ -215,8 +231,7 @@ function jaFillSetChecked(el, desired) {
 
 function jaFillNodesWithAttribute(doc, attr) {
   if (!doc || !doc.querySelectorAll) return [];
-  const nodes = doc.querySelectorAll('[' + attr + ']');
-  return Array.prototype.slice.call(nodes);
+  return jaFillDeepQueryAll(doc, '[' + attr + ']');
 }
 
 function jaFillFindById(doc, id) {

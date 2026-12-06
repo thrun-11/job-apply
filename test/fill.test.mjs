@@ -131,3 +131,13 @@ test('file inputs are skipped for the separate file_upload step', () => {
   assert.equal(dom.window.document.querySelector('input').files.length, 0);
   assert.equal(results[0].ok, true);
 });
+
+test('fills a control inside an open shadow root by its tagged id', () => {
+  const dom = new JSDOM('<div id="host"></div>', { runScripts: 'outside-only' });
+  const root = dom.window.document.getElementById('host').attachShadow({ mode: 'open' });
+  root.innerHTML = '<input data-jobapply-id="s1">';
+  dom.window.__jobapplyAnswers = { s1: 'Ada' };
+  const out = JSON.parse(JSON.stringify(dom.window.eval(script)));
+  assert.equal(root.querySelector('input').value, 'Ada');
+  assert.equal(out.find((r) => r.id === 's1').ok, true);
+});

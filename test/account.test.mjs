@@ -69,7 +69,7 @@ test('reports a missing keychain item as an actionable error', () => {
 
 test('plans create, reuse and the daily cap', () => {
   const db = openDb(':memory:');
-  const now = new Date('2026-12-05T10:00:00Z');
+  const now = new Date();
 
   assert.deepEqual(planAccountStep({ db, host: 'jobs.example.com', now }), { action: 'create' });
 
@@ -89,7 +89,7 @@ test('plans create, reuse and the daily cap', () => {
 
 test('a reused account does not consume the creation cap', () => {
   const db = openDb(':memory:');
-  const now = new Date('2026-12-05T10:00:00Z');
+  const now = new Date();
   for (let index = 0; index < MAX_ACCOUNTS_PER_DAY; index += 1) {
     recordAccount(db, { host: `board${index}.example.com`, email: 'a@b.c', status: 'created' });
   }

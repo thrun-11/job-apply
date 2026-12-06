@@ -95,3 +95,17 @@ Every park names the exact page, host, or field:
 
 Never solve a captcha, spoof a bot check, or create an account on a page whose
 terms forbid it. The run parks and the user decides.
+
+## Shadow DOM
+
+Some boards render the whole form inside web components (SmartRecruiters Easy
+Apply is one). `extract.js`, `fill.js`, `values.js` and `challenge.js` traverse
+open shadow roots, so fields are still found and filled. Two limits:
+
+- The claude-chrome accessibility tree does not expose controls inside shadow
+  roots, so `find` sees only the host element. Drive these fields through
+  extract/fill, not `form_input`.
+- A file input inside a shadow root cannot be reached by `file_upload`, which
+  only accepts a real input ref. When a required resume upload is shadow-
+  encapsulated, park with the exact reason: the user uploads it manually, or
+  the bridge needs deep-DOM file support.

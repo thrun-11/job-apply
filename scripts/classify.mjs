@@ -165,7 +165,7 @@ const CREATE_ACCOUNT_PATTERN =
 
 /** Email-verification prompts shown after an account form. */
 const VERIFY_EMAIL_PATTERN =
-  /\b(?:verify your (?:email|account)|verification code|we (?:sent|emailed) (?:you )?(?:a |an )?(?:code|link|email)|check your (?:email|inbox)|enter the (?:code|verification code)|one[- ]time (?:code|password)|confirm your email)\b/i;
+  /\b(?:verification code|we (?:sent|emailed) (?:you )?(?:a |an )?(?:code|link|email)|check your (?:email|inbox)|enter the (?:code|verification code)|one[- ]time (?:code|password))\b/i;
 
 /** Phone/SMS verification cannot be completed by this skill. */
 const PHONE_VERIFY_PATTERN =

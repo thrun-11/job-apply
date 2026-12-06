@@ -160,3 +160,13 @@ test('a DOM captcha widget is a handoff', () => {
   assert.equal(decision.action, 'captcha');
   assert.equal(decision.kind, 'widget');
 });
+
+test('a confirm-your-email field on a form is not a verification step', () => {
+  const decision = decideNextStep({
+    pageText: 'Easy Apply. Personal information. First name, Last name, Email, Confirm your email, City, Phone number.',
+    url: 'https://jobs.smartrecruiters.com/acme/1',
+    fields: [field('First name'), field('Email', 'email'), field('Confirm your email', 'email')],
+    fieldsKnown: true,
+  });
+  assert.equal(decision.action, 'fill');
+});

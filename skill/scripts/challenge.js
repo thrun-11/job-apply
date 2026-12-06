@@ -12,21 +12,37 @@
 (function jaChallenge() {
   const WIDGET_SRC = /recaptcha|hcaptcha|turnstile|challenges\.cloudflare/i;
 
-  const frames = Array.from(document.querySelectorAll('iframe[src]'))
+  function jaDeepQueryAll(root, selector) {
+    const found = [];
+    const visit = (node) => {
+      if (!node || typeof node.querySelectorAll !== 'function') return;
+      const matches = node.querySelectorAll(selector);
+      for (let i = 0; i < matches.length; i++) found.push(matches[i]);
+      const all = node.querySelectorAll('*');
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].shadowRoot) visit(all[i].shadowRoot);
+      }
+    };
+    visit(root);
+    return found;
+  }
+
+  const frames = jaDeepQueryAll(document, 'iframe[src]')
     .map(function (frame) { return frame.getAttribute('src') || ''; })
     .filter(function (src) { return WIDGET_SRC.test(src); });
 
-  const widgets = Array.from(
-    document.querySelectorAll('.g-recaptcha, [data-sitekey], .h-captcha, .cf-turnstile'),
+  const widgets = jaDeepQueryAll(
+    document,
+    '.g-recaptcha, [data-sitekey], .h-captcha, .cf-turnstile',
   );
 
-  const submits = Array.from(document.querySelectorAll('button, input[type="submit"]'));
+  const submits = jaDeepQueryAll(document, 'button, input[type="submit"]');
   const submit = submits.find(function (el) {
     const text = String(el.textContent || '') + ' ' + String(el.value || '');
     return /submit|apply/i.test(text);
   }) || null;
 
-  const captchaInput = Array.from(document.querySelectorAll('input')).find(function (el) {
+  const captchaInput = jaDeepQueryAll(document, 'input').find(function (el) {
     const haystack = [
       el.getAttribute('aria-label') || '',
       el.getAttribute('name') || '',

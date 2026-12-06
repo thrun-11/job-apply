@@ -44,6 +44,27 @@ function jaControlSelector() {
   ].join(', ');
 }
 
+/**
+ * querySelectorAll across open shadow roots. Boards built as web components
+ * (SmartRecruiters Easy Apply is one) keep every control inside shadow DOM,
+ * where a document-level query cannot see it. Closed shadow roots stay
+ * invisible by design.
+ */
+function jaDeepQueryAll(root, selector) {
+  const found = [];
+  const visit = (node) => {
+    if (!node || typeof node.querySelectorAll !== 'function') return;
+    const matches = node.querySelectorAll(selector);
+    for (let i = 0; i < matches.length; i++) found.push(matches[i]);
+    const all = node.querySelectorAll('*');
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].shadowRoot) visit(all[i].shadowRoot);
+    }
+  };
+  visit(root);
+  return found;
+}
+
 function jaIsContentEditable(el) {
   const value = el.getAttribute && el.getAttribute('contenteditable');
   if (value === null || value === undefined) return false;
@@ -124,7 +145,7 @@ function jaLabelFor(el, doc) {
     if (direct) return direct;
   }
 
-  const labels = doc.querySelectorAll('label[for]');
+  const labels = jaDeepQueryAll(el.getRootNode ? el.getRootNode() : doc, 'label[for]');
   for (let i = 0; i < labels.length; i++) {
     const label = labels[i];
     if (label.htmlFor === id || label.getAttribute('for') === id) {
@@ -188,7 +209,7 @@ function jaContainerLabelText(el, doc, groupMembers) {
     // A group's container legitimately holds many controls; only controls that
     // are not part of the group itself count against the container heuristic.
     const allControls = node.querySelectorAll
-      ? Array.from(node.querySelectorAll(controlSelector))
+      ? jaDeepQueryAll(node, controlSelector)
       : [];
     const controls = (groupMembers && groupMembers.length)
       ? allControls.filter(control => groupMembers.indexOf(control) === -1)
@@ -488,10 +509,10 @@ function collectFields(doc, prefix) {
 
   const idPrefix = prefix == null ? 'ja' : String(prefix);
   const root = documentRef.body || documentRef.documentElement || documentRef;
-  const raw = Array.from(root.querySelectorAll(jaControlSelector()));
+  const raw = jaDeepQueryAll(root, jaControlSelector());
 
   const existing = new Set();
-  const tagged = root.querySelectorAll('[data-jobapply-id], [data-jobapply-group]');
+  const tagged = jaDeepQueryAll(root, '[data-jobapply-id], [data-jobapply-group]');
   for (let i = 0; i < tagged.length; i++) {
     const fieldId = tagged[i].getAttribute('data-jobapply-id');
     const groupId = tagged[i].getAttribute('data-jobapply-group');

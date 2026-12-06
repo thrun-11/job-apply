@@ -379,3 +379,11 @@ test('answers current salary and preferred location when recorded', () => {
   assert.equal(out[0].value, '2 LPA');
   assert.equal(out[1].value, 'Chennai');
 });
+
+test('leaves search and autocomplete helper inputs alone', () => {
+  const out = answerFields([
+    { id: 's', label: 'Search by country/region or code', kind: 'text', required: false },
+  ], ctx);
+  assert.equal(out[0].value, null);
+  assert.equal(out[0].needsUser, false);
+});

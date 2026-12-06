@@ -38,3 +38,14 @@ test('a multi-option group uses the container question span before the name', ()
   assert.deepEqual(fields.map(f => f.label), ['Authorized to work in India?']);
   assert.deepEqual(fields[0].options, ['Yes', 'No']);
 });
+
+test('extracts controls inside open shadow roots', () => {
+  const dom = new JSDOM('<div id="host"></div>', { runScripts: 'outside-only' });
+  const root = dom.window.document.getElementById('host').attachShadow({ mode: 'open' });
+  root.innerHTML = '<label for="e">Email</label><input id="e" type="email" required>';
+  const code = fs.readFileSync(new URL('../skill/scripts/extract.js', import.meta.url), 'utf8');
+  const fields = JSON.parse(JSON.stringify(dom.window.eval(code)));
+  assert.deepEqual(fields.map((f) => f.label), ['Email']);
+  assert.equal(fields[0].kind, 'email');
+  assert.equal(fields[0].required, true);
+});

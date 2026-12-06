@@ -819,6 +819,12 @@ function answerOne(field, ctx) {
     return finalize(field, { value: saved, source: 'saved' });
   }
 
+  // Search/autocomplete helper inputs (country pickers, school lookups) accept
+  // typed text but are not questions. Leave them alone.
+  if (/^search\b|\bsearch by\b|\btype to search\b/.test(normalized)) {
+    return { id: field?.id, value: null, source: 'profile', needsUser: false };
+  }
+
   // Rules run before the open-ended check: boards like Lever render short
   // factual questions (salary, notice) as textareas, and those must still be
   // answered from the profile. A genuinely open-ended question matches no

@@ -6,6 +6,21 @@
 // Completion value: [{id, value}] for every tagged control, plus one entry per
 // radio/checkbox group holding the selected option label ('' when none).
 (function jaCollectValues() {
+  function jaDeepQueryAll(root, selector) {
+    const found = [];
+    const visit = (node) => {
+      if (!node || typeof node.querySelectorAll !== 'function') return;
+      const matches = node.querySelectorAll(selector);
+      for (let i = 0; i < matches.length; i++) found.push(matches[i]);
+      const all = node.querySelectorAll('*');
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].shadowRoot) visit(all[i].shadowRoot);
+      }
+    };
+    visit(root);
+    return found;
+  }
+
   function jaValueLabel(el) {
     const wrapping = el.closest ? el.closest('label') : null;
     if (wrapping) return String(wrapping.textContent || '').replace(/\s+/g, ' ').trim();
@@ -21,13 +36,13 @@
   const out = [];
   const groups = new Map();
 
-  document.querySelectorAll('[data-jobapply-group]').forEach(function (el) {
+  jaDeepQueryAll(document, '[data-jobapply-group]').forEach(function (el) {
     const id = el.getAttribute('data-jobapply-group');
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push(el);
   });
 
-  document.querySelectorAll('[data-jobapply-id]').forEach(function (el) {
+  jaDeepQueryAll(document, '[data-jobapply-id]').forEach(function (el) {
     const id = el.getAttribute('data-jobapply-id');
     if (!id) return;
     const type = String((el.getAttribute && el.getAttribute('type')) || '').toLowerCase();
